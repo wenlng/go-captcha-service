@@ -97,7 +97,7 @@ func (cl *ClickCaptLogic) GetData(ctx context.Context, id string) (res *adapt.Ca
 		return nil, fmt.Errorf("failed to json marshal: %v", err)
 	}
 
-	key, err := helper.GenerateIDWithNode(cl.dynamicCfg.Get().ServiceNode)
+	key, err := helper.GenerateCaptchaKey()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate id: %v", err)
 	}

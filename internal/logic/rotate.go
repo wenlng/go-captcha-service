@@ -92,7 +92,7 @@ func (cl *RotateCaptLogic) GetData(ctx context.Context, id string) (res *adapt.C
 		return nil, fmt.Errorf("failed to json marshal: %v", err)
 	}
 
-	key, err := helper.GenerateIDWithNode(cl.dynamicCfg.Get().ServiceNode)
+	key, err := helper.GenerateCaptchaKey()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate id: %v", err)
 	}

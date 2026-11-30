@@ -56,3 +56,15 @@ func TestClickCaptLogic(t *testing.T) {
 		assert.False(t, ok)
 	})
 }
+
+func TestCaptchaKeysAreUnique(t *testing.T) {
+	logic := NewClickCaptLogic(newTestSvcCtx(t))
+	seen := make(map[string]struct{})
+	for i := 0; i < 20; i++ {
+		data, err := logic.GetData(context.Background(), testClickID)
+		require.NoError(t, err)
+		_, dup := seen[data.CaptchaKey]
+		require.False(t, dup, "back-to-back get-data calls returned the same key")
+		seen[data.CaptchaKey] = struct{}{}
+	}
+}
