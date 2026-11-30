@@ -459,7 +459,7 @@ docker-compose up -d
   curl http://127.0.0.1:8080/api/v1/public/check-status?captchaKey=xxxx-xxxx
   ```
 
-  > A captcha key is single-use. `check-data` evaluates only the first answer submitted for a key, and `check-status` returns `ok` only once for a solved key. Your backend should call `check-status` exactly once, at the moment it accepts the protected action; calling it before the user has solved the captcha consumes the key, and the user must load a new captcha.
+  > A captcha key is single-use. `check-data` evaluates only the first answer submitted for a key, and `check-status` returns `ok` only once for a solved key. Only your backend should call `check-status`, exactly once, at the moment it accepts the protected action: a call after the captcha is solved redeems the key, whoever makes it. A call before the captcha is solved returns `failure` without consuming the key.
 
 * Get Status Info
   ```shell

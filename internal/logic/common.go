@@ -65,6 +65,46 @@ func takeCaptCacheData(ctx context.Context, c cache.Cache, key string) (*cache.C
 	return captData, nil
 }
 
+// peekCaptCacheData reads the captcha entry for key without removing it.
+func peekCaptCacheData(ctx context.Context, c cache.Cache, key string) (*cache.CaptCacheData, error) {
+	cacheData, err := c.GetCache(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get cache: %v", err)
+	}
+	if cacheData == "" {
+		return nil, nil
+	}
+	var captData *cache.CaptCacheData
+	if err = json.Unmarshal([]byte(cacheData), &captData); err != nil {
+		return nil, fmt.Errorf("failed to json unmarshal: %v", err)
+	}
+	return captData, nil
+}
+
+// takePendingCaptCacheData atomically takes the entry for key only if it is
+// still waiting for an answer. A verified entry is left in place, so a
+// check-data call on a solved captcha cannot destroy it before the backend
+// redeems it. Returns nil when there is no pending entry.
+func takePendingCaptCacheData(ctx context.Context, c cache.Cache, key string) (*cache.CaptCacheData, error) {
+	peek, err := peekCaptCacheData(ctx, c, key)
+	if err != nil || peek == nil || peek.Status != captStatusPending {
+		return nil, err
+	}
+
+	captData, err := takeCaptCacheData(ctx, c, key)
+	if err != nil || captData == nil {
+		return nil, err
+	}
+	if captData.Status == captStatusVerified {
+		// Solved concurrently between the peek and the take: put it back.
+		if err = markCaptVerified(ctx, c, key, captData); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	return captData, nil
+}
+
 // markCaptVerified stores the entry back with the verified status so that the
 // application backend can confirm it exactly once through CheckStatus.
 func markCaptVerified(ctx context.Context, c cache.Cache, key string, captData *cache.CaptCacheData) error {
@@ -80,14 +120,25 @@ func markCaptVerified(ctx context.Context, c cache.Cache, key string, captData *
 }
 
 // CheckStatus reports whether the captcha identified by key has been solved.
-// The entry is consumed by this call, so a solved captcha can be redeemed only
-// once; any later call for the same key returns false.
+// A solved captcha is redeemed (consumed) by this call, so it can be redeemed
+// only once; any later call for the same key returns false. Redemption is
+// first come, first served, so only the application backend should call it.
+// A captcha that is not solved yet is left untouched.
 func (cl *CommonLogic) CheckStatus(ctx context.Context, key string) (ret bool, err error) {
 	if key == "" {
 		return false, fmt.Errorf("invalid key")
 	}
 
-	captData, err := takeCaptCacheData(ctx, cl.cacheMgr.GetCache(), key)
+	c := cl.cacheMgr.GetCache()
+
+	// Peek first: only a verified entry is worth redeeming.
+	peek, err := peekCaptCacheData(ctx, c, key)
+	if err != nil || peek == nil || peek.Status != captStatusVerified {
+		return false, err
+	}
+
+	// Redeem atomically: of concurrent callers, only one receives the entry.
+	captData, err := takeCaptCacheData(ctx, c, key)
 	if err != nil || captData == nil {
 		return false, err
 	}

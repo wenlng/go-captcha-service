@@ -125,7 +125,7 @@ func (cl *ClickCaptLogic) CheckData(ctx context.Context, key string, dots string
 	}
 
 	c := cl.cacheMgr.GetCache()
-	cacheCaptData, err := takeCaptCacheData(ctx, c, key)
+	cacheCaptData, err := takePendingCaptCacheData(ctx, c, key)
 	if err != nil || cacheCaptData == nil {
 		return false, err
 	}

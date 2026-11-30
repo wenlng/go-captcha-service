@@ -58,16 +58,67 @@ func TestSlideCaptchaIsSingleUse(t *testing.T) {
 		assert.False(t, ok, "a solved captcha must be redeemable only once")
 	})
 
-	t.Run("CheckStatusBeforeSolveFails", func(t *testing.T) {
+	t.Run("CheckStatusBeforeSolveDoesNotConsume", func(t *testing.T) {
 		key, answer := newChallenge(t)
 
 		ok, err := cl.CheckStatus(ctx, key)
 		require.NoError(t, err)
 		assert.False(t, ok)
 
+		// The pending captcha survives and can still be solved and redeemed.
 		ok, err = sl.CheckData(ctx, key, answer)
 		require.NoError(t, err)
-		assert.False(t, ok, "a key checked before being solved is consumed")
+		assert.True(t, ok)
+
+		ok, err = cl.CheckStatus(ctx, key)
+		require.NoError(t, err)
+		assert.True(t, ok)
+	})
+
+	t.Run("ConcurrentCheckStatusRedeemsOnce", func(t *testing.T) {
+		key, answer := newChallenge(t)
+		ok, err := sl.CheckData(ctx, key, answer)
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		var wins int32
+		var wg sync.WaitGroup
+		for i := 0; i < 50; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ok, err := cl.CheckStatus(ctx, key)
+				assert.NoError(t, err)
+				if ok {
+					atomic.AddInt32(&wins, 1)
+				}
+			}()
+		}
+		wg.Wait()
+		assert.Equal(t, int32(1), wins)
+	})
+
+	t.Run("CheckDataOnSolvedKeyDoesNotDestroyIt", func(t *testing.T) {
+		key, answer := newChallenge(t)
+		ok, err := sl.CheckData(ctx, key, answer)
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		// Someone who learned the key submits again (right or wrong answer).
+		ok, err = sl.CheckData(ctx, key, "0,0")
+		require.NoError(t, err)
+		assert.False(t, ok)
+		ok, err = sl.CheckData(ctx, key, answer)
+		require.NoError(t, err)
+		assert.False(t, ok)
+
+		// The backend can still redeem the solved captcha, once.
+		ok, err = cl.CheckStatus(ctx, key)
+		require.NoError(t, err)
+		assert.True(t, ok)
+		ok, err = cl.CheckStatus(ctx, key)
+		require.NoError(t, err)
+		assert.False(t, ok)
 	})
 
 	t.Run("WrongAnswerConsumesKey", func(t *testing.T) {
