@@ -2,101 +2,57 @@ package logic
 
 import (
 	"context"
-	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/stretchr/testify/assert"
-	"github.com/wenlng/go-captcha-service/internal/cache"
-	"github.com/wenlng/go-captcha-service/internal/common"
-	"github.com/wenlng/go-captcha-service/internal/config"
-	"github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha"
-	config2 "github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha/config"
+	"github.com/stretchr/testify/require"
 	"github.com/wenlng/go-captcha/v2/click"
-	"go.uber.org/zap"
 )
 
-func TestCacheLogic(t *testing.T) {
-	mr, err := miniredis.Run()
-	assert.NoError(t, err)
-	defer mr.Close()
+const testClickID = "click-default-ch"
 
-	ttl := time.Duration(10) * time.Second
-	cleanInt := time.Duration(30) * time.Second
-	cacheClient := cache.NewMemoryCache("TEST_CAPTCHA_DATA:", ttl, cleanInt)
-	defer cacheClient.Close()
-
-	dc := &config.DynamicConfig{Config: config.DefaultConfig()}
-	cdc := &config2.DynamicCaptchaConfig{Config: config2.DefaultConfig()}
-
-	logger, err := zap.NewProduction()
-	assert.NoError(t, err)
-
-	captcha, err := gocaptcha.Setup(cdc)
-	assert.NoError(t, err)
-
-	svcCtx := &common.SvcContext{
-		CacheMgr:      cacheClient,
-		DynamicConfig: dc,
-		Logger:        logger,
-		Captcha:       captcha,
-	}
+func TestClickCaptLogic(t *testing.T) {
+	svcCtx := newTestSvcCtx(t)
 	logic := NewClickCaptLogic(svcCtx)
+	ctx := context.Background()
 
 	t.Run("GetData", func(t *testing.T) {
-		_, err := logic.GetData(context.Background(), "dd")
-		assert.NoError(t, err)
+		data, err := logic.GetData(ctx, testClickID)
+		require.NoError(t, err)
+		assert.NotEmpty(t, data.CaptchaKey)
+		assert.NotEmpty(t, data.MasterImageBase64)
 	})
 
-	t.Run("GetData_Miss", func(t *testing.T) {
-		_, err := logic.GetData(context.Background(), "dd")
+	t.Run("GetData_UnknownID", func(t *testing.T) {
+		_, err := logic.GetData(ctx, "unknown-id")
 		assert.Error(t, err)
 	})
 
 	t.Run("CheckData", func(t *testing.T) {
-		data, err := logic.GetData(context.Background(), "dd")
-		assert.NoError(t, err)
-
-		cacheData, err := svcCtx.CacheMgr.GetCache(context.Background(), data.CaptchaKey)
-		assert.NoError(t, err)
+		data, err := logic.GetData(ctx, testClickID)
+		require.NoError(t, err)
 
 		var dct map[int]*click.Dot
-		err = json.Unmarshal([]byte(cacheData), &dct)
-		assert.NoError(t, err)
+		readCaptData(t, svcCtx, data.CaptchaKey, &dct)
 
 		var dots []string
 		for i := 0; i < len(dct); i++ {
-			dot := dct[i]
-			dots = append(dots, strconv.Itoa(dot.X), strconv.Itoa(dot.Y))
+			dots = append(dots, strconv.Itoa(dct[i].X), strconv.Itoa(dct[i].Y))
 		}
 
-		dotStr := strings.Join(dots, ",")
-		result, err := logic.CheckData(context.Background(), data.CaptchaKey, dotStr)
-		assert.NoError(t, err)
-		assert.Equal(t, true, result)
+		ok, err := logic.CheckData(ctx, data.CaptchaKey, strings.Join(dots, ","))
+		require.NoError(t, err)
+		assert.True(t, ok)
 	})
 
-	t.Run("CheckData_MISS", func(t *testing.T) {
-		data, err := logic.GetData(context.Background(), "dd")
-		assert.NoError(t, err)
+	t.Run("CheckData_Wrong", func(t *testing.T) {
+		data, err := logic.GetData(ctx, testClickID)
+		require.NoError(t, err)
 
-		cacheData, err := svcCtx.CacheMgr.GetCache(context.Background(), data.CaptchaKey)
-		assert.NoError(t, err)
-
-		var dct map[int]*click.Dot
-		err = json.Unmarshal([]byte(cacheData), &dct)
-		assert.NoError(t, err)
-
-		var dots = []string{
-			"111",
-			"222",
-		}
-		dotStr := strings.Join(dots, ",")
-		result, err := logic.CheckData(context.Background(), data.CaptchaKey, dotStr)
-		assert.NoError(t, err)
-		assert.Equal(t, false, result)
+		ok, err := logic.CheckData(ctx, data.CaptchaKey, "111,222")
+		require.NoError(t, err)
+		assert.False(t, ok)
 	})
 }
