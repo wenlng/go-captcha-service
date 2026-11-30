@@ -214,14 +214,14 @@ func (h *HTTPHandlers) CheckStatusHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	data, err := h.commonLogic.GetStatusInfo(r.Context(), captchaKey)
+	ok, err := h.commonLogic.CheckStatus(r.Context(), captchaKey)
 	if err != nil {
 		h.logger.Warn("[HttpHandler] Failed to check status, err: ", zap.Error(err))
 		middleware.WriteError(w, http.StatusBadRequest, "failed to check status")
 		return
 	}
 
-	if data != nil && data.Status == 1 {
+	if ok {
 		resp.Code = http.StatusOK
 		resp.Data = "ok"
 	} else {

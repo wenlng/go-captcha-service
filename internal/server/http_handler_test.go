@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wenlng/go-captcha-service/internal/middleware"
+	"github.com/wenlng/go-captcha-service/proto"
 )
 
 type testResponse struct {
@@ -70,5 +72,34 @@ func TestHTTPHandlers(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, rr.Code)
 		assert.Equal(t, `"failure"`, string(decodeResponse(t, rr).Data))
+	})
+}
+
+func TestCheckStatusRedeemsOnce(t *testing.T) {
+	svcCtx := newTestSvcCtx(t)
+	handlers := NewHTTPHandlers(svcCtx)
+	grpcServer := NewGoCaptchaServer(svcCtx)
+	ctx := context.Background()
+
+	verified := `{"data":{},"type":1,"status":1}`
+
+	t.Run("HTTP", func(t *testing.T) {
+		require.NoError(t, svcCtx.CacheMgr.GetCache().SetCache(ctx, "solved-http", verified))
+		for _, want := range []string{`"ok"`, `"failure"`} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/public/check-status?captchaKey=solved-http", nil)
+			rr := httptest.NewRecorder()
+			handlers.CheckStatusHandler(rr, req)
+			require.Equal(t, http.StatusOK, rr.Code)
+			assert.Equal(t, want, string(decodeResponse(t, rr).Data))
+		}
+	})
+
+	t.Run("gRPC", func(t *testing.T) {
+		require.NoError(t, svcCtx.CacheMgr.GetCache().SetCache(ctx, "solved-grpc", verified))
+		for _, want := range []string{"ok", "failure"} {
+			resp, err := grpcServer.CheckStatus(ctx, &proto.StatusInfoRequest{CaptchaKey: "solved-grpc"})
+			require.NoError(t, err)
+			assert.Equal(t, want, resp.Data)
+		}
 	})
 }

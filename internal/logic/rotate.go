@@ -112,25 +112,22 @@ func (cl *RotateCaptLogic) GetData(ctx context.Context, id string) (res *adapt.C
 	return res, nil
 }
 
-// CheckData .
+// CheckData verifies the answer for a rotate captcha. The captcha entry is
+// consumed by the first check: whether the answer is right or wrong, later
+// checks for the same key return false.
 func (cl *RotateCaptLogic) CheckData(ctx context.Context, key string, angle int) (bool, error) {
 	if key == "" {
 		return false, fmt.Errorf("invalid key")
 	}
 
-	cacheData, err := cl.cacheMgr.GetCache().GetCache(ctx, key)
-	if err != nil {
-		return false, fmt.Errorf("failed to get cache: %v", err)
+	c := cl.cacheMgr.GetCache()
+	cacheCaptData, err := takeCaptCacheData(ctx, c, key)
+	if err != nil || cacheCaptData == nil {
+		return false, err
 	}
 
-	if cacheData == "" {
+	if cacheCaptData.Status != captStatusPending {
 		return false, nil
-	}
-
-	var cacheCaptData *cache.CaptCacheData
-	err = json.Unmarshal([]byte(cacheData), &cacheCaptData)
-	if err != nil {
-		return false, fmt.Errorf("failed to json unmarshal: %v", err)
 	}
 
 	var dct *rotate.Block
@@ -143,26 +140,16 @@ func (cl *RotateCaptLogic) CheckData(ctx context.Context, key string, angle int)
 		return false, fmt.Errorf("failed to json unmarshal: %v", err)
 	}
 
-	if cacheCaptData.Status == 2 {
+	ret := rotate.Validate(angle, dct.Angle, 2)
+
+	if !ret {
 		return false, nil
 	}
 
-	ret := rotate.Validate(angle, dct.Angle, 2)
-
-	if ret {
-		cacheCaptData.Status = 1
-	} else {
-		cacheCaptData.Status = 2
-	}
-
-	cacheDataByte, err := json.Marshal(cacheCaptData)
-	if err != nil {
-		return ret, fmt.Errorf("failed to json marshal: %v", err)
-	}
-
-	err = cl.cacheMgr.GetCache().SetCache(ctx, key, string(cacheDataByte))
-	if err != nil {
-		return ret, fmt.Errorf("failed to update cache:: %v", err)
+	// Fail closed: the entry is already consumed, so if it cannot be stored
+	// as verified the answer is rejected and the user needs a new captcha.
+	if err = markCaptVerified(ctx, c, key, cacheCaptData); err != nil {
+		return false, err
 	}
 
 	return ret, nil

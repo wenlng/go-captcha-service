@@ -26,6 +26,10 @@ const (
 // Cache defines the interface for cache operations
 type Cache interface {
 	GetCache(ctx context.Context, key string) (string, error)
+	// GetDelCache atomically reads and removes a value. It returns "" when the
+	// key does not exist. When several callers race on the same key, at most
+	// one of them receives the value.
+	GetDelCache(ctx context.Context, key string) (string, error)
 	SetCache(ctx context.Context, key, value string) error
 	DeleteCache(ctx context.Context, key string) error
 	Close() error

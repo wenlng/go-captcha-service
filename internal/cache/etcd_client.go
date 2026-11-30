@@ -65,6 +65,25 @@ func (c *EtcdClient) GetCache(ctx context.Context, key string) (string, error) {
 	return string(resp.Kvs[0].Value), nil
 }
 
+// GetDelCache atomically retrieves and removes a value from etcd
+func (c *EtcdClient) GetDelCache(ctx context.Context, key string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	key = c.prefix + key
+	resp, err := c.client.Delete(ctx, key, clientv3.WithPrevKV())
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("etcd getdel timeout: %v", err)
+		}
+		return "", fmt.Errorf("etcd getdel error: %v", err)
+	}
+	if len(resp.PrevKvs) == 0 {
+		return "", nil
+	}
+	return string(resp.PrevKvs[0].Value), nil
+}
+
 // SetCache stores a value in etcd
 func (c *EtcdClient) SetCache(ctx context.Context, key, value string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

@@ -15,6 +15,16 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// getDelScript reads and deletes a key in one atomic step. It is used instead
+// of GETDEL so that Redis servers older than 6.2 are still supported.
+var getDelScript = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+if v then
+	redis.call('DEL', KEYS[1])
+end
+return v
+`)
+
 // RedisClient implements the Cache interface for Redis
 type RedisClient struct {
 	client *redis.Client
@@ -69,6 +79,25 @@ func (c *RedisClient) GetCache(ctx context.Context, key string) (string, error) 
 			return "", fmt.Errorf("redis get timeout: %v", err)
 		}
 		return "", fmt.Errorf("redis get error: %v", err)
+	}
+	return val, nil
+}
+
+// GetDelCache atomically retrieves and removes a value from Redis
+func (c *RedisClient) GetDelCache(ctx context.Context, key string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	key = c.prefix + key
+	val, err := getDelScript.Run(ctx, c.client, []string{key}).Text()
+	if err == redis.Nil {
+		return "", nil
+	}
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("redis getdel timeout: %v", err)
+		}
+		return "", fmt.Errorf("redis getdel error: %v", err)
 	}
 	return val, nil
 }

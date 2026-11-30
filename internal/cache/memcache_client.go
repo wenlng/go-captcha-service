@@ -71,6 +71,54 @@ func (c *MemcacheClient) GetCache(ctx context.Context, key string) (string, erro
 	}
 }
 
+// GetDelCache atomically retrieves and removes a value from Memcached.
+// The delete is conditioned on the CAS token returned by the read, so only
+// the caller whose delete succeeds receives the value.
+func (c *MemcacheClient) GetDelCache(ctx context.Context, key string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	key = c.prefix + key
+	type result struct {
+		item string
+		err  error
+	}
+	resultChan := make(chan result, 1)
+
+	go func() {
+		item, _, cas, err := c.client.Get(key)
+		if err == mc.ErrNotFound {
+			resultChan <- result{}
+			return
+		}
+		if err != nil {
+			resultChan <- result{err: err}
+			return
+		}
+		err = c.client.DelCAS(key, cas)
+		if err == mc.ErrNotFound || err == mc.ErrKeyExists {
+			// Another caller consumed or replaced the value first.
+			resultChan <- result{}
+			return
+		}
+		if err != nil {
+			resultChan <- result{err: err}
+			return
+		}
+		resultChan <- result{item: item}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return "", fmt.Errorf("memcache getdel timeout: %v", ctx.Err())
+	case r := <-resultChan:
+		if r.err != nil {
+			return "", fmt.Errorf("memcache getdel error: %v", r.err)
+		}
+		return r.item, nil
+	}
+}
+
 // SetCache stores a value in Memcached
 func (c *MemcacheClient) SetCache(ctx context.Context, key, value string) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
