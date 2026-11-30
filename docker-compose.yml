@@ -1,15 +1,23 @@
+# Local development stack only.
+#
+# The cache, configuration and discovery stores below run without
+# authentication, so every published port is bound to 127.0.0.1. Anyone who
+# can reach these stores can read pending captcha answers or write verified
+# captcha entries directly. In production, never expose them publicly and
+# enable authentication (and TLS where supported) on each of them.
+
 version: '3.8'
 
 services:
   redis:
     image: redis:latest
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
 
   etcd:
     image: bitnamilegacy/etcd:3.5.7
     ports:
-      - "2379:2379"
+      - "127.0.0.1:2379:2379"
     environment:
       - ETCD_LISTEN_CLIENT_URLS=http://0.0.0.0:2379
       - ETCD_ADVERTISE_CLIENT_URLS=http://0.0.0.0:2379
@@ -17,30 +25,30 @@ services:
   memcached:
     image: memcached:latest
     ports:
-      - "11211:11211"
+      - "127.0.0.1:11211:11211"
 
   zookeeper:
     image: zookeeper:3.8
     ports:
-      - "2181:2181"
+      - "127.0.0.1:2181:2181"
 
   consul:
     image: consul:latest
     ports:
-      - "8500:8500"
+      - "127.0.0.1:8500:8500"
 
   nacos:
     image: nacos/nacos-server:latest
     ports:
-      - "8848:8848"
+      - "127.0.0.1:8848:8848"
     environment:
       - MODE=standalone
 
   go-captcha-service:
     build: .
     ports:
-      - "8080:8080"
-      - "50051:50051"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:50051:50051"
     depends_on:
       - redis
       - etcd

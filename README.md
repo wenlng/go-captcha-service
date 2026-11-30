@@ -368,8 +368,8 @@ services:
   captcha-service-1:
     image: wenlng/go-captcha-service:${VERSION_NUM}  # example: wenlng/go-captcha-service:v1.0.5
     ports:
-      - "8080:8080"
-      - "50051:50051"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:50051:50051"
     volumes:
       - ./config.json:/app/config.json
       - ./gocaptcha.json:/app/gocaptcha.json
@@ -394,8 +394,8 @@ services:
   captcha-service-2:
     image: wenlng/go-captcha-service:${VERSION_NUM}
     ports:
-      - "8081:8080"
-      - "50052:50051"
+      - "127.0.0.1:8081:8080"
+      - "127.0.0.1:50052:50051"
     volumes:
       - ./config.json:/app/config.json
       - ./gocaptcha.json:/app/gocaptcha.json
@@ -420,7 +420,7 @@ services:
   etcd:
     image: bitnami/etcd:latest
     ports:
-      - "2379:2379"
+      - "127.0.0.1:2379:2379"
     environment:
       - ALLOW_NONE_AUTHENTICATION=yes
     privileged: true
@@ -429,7 +429,7 @@ services:
   redis:
     image: redis:latest
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     restart: unless-stopped
 ```
 
@@ -438,6 +438,8 @@ Run:
 ```bash
 docker-compose up -d
 ```
+
+> **Security note:** Redis and Etcd in this example run without authentication. Anyone who can reach them can read or forge captcha state, so the example binds every published port to `127.0.0.1`. Do not publish the store ports on public interfaces, and enable authentication in production.
 
 <br/>
 <br/>
