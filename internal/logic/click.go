@@ -134,6 +134,12 @@ func (cl *ClickCaptLogic) CheckData(ctx context.Context, key string, dots string
 		return false, nil
 	}
 
+	// Reject entries issued for a different captcha type (the id in the
+	// request is chosen by the client).
+	if !isCaptType(cacheCaptData, consts.GoCaptchaTypeClick, consts.GoCaptchaTypeClickShape) {
+		return false, nil
+	}
+
 	var dct map[int]*click.Dot
 	captDataStr, err := json.Marshal(cacheCaptData.Data)
 	if err != nil {

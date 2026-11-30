@@ -39,6 +39,19 @@ func NewCommonLogic(svcCtx *common.SvcContext) *CommonLogic {
 	}
 }
 
+// isCaptType reports whether a stored captcha entry has one of the given
+// types. CheckData must only evaluate an answer against an entry of its own
+// type: decoding another type's data into the wrong struct yields zero values
+// (X=0, Y=0, Angle=0), which a trivial answer such as "0,0" would match.
+func isCaptType(captData *cache.CaptCacheData, types ...int) bool {
+	for _, t := range types {
+		if captData.Type == t {
+			return true
+		}
+	}
+	return false
+}
+
 // Captcha entry states stored in cache.CaptCacheData.Status.
 const (
 	captStatusPending  = 0

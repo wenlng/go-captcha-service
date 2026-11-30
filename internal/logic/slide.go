@@ -137,6 +137,12 @@ func (cl *SlideCaptLogic) CheckData(ctx context.Context, key string, dots string
 		return false, nil
 	}
 
+	// Reject entries issued for a different captcha type (the id in the
+	// request is chosen by the client).
+	if !isCaptType(cacheCaptData, consts.GoCaptchaTypeSlide, consts.GoCaptchaTypeDrag) {
+		return false, nil
+	}
+
 	var dct *slide.Block
 	captDataStr, err := json.Marshal(cacheCaptData.Data)
 	if err != nil {
