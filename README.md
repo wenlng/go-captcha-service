@@ -526,6 +526,95 @@ server {
 }
 ```
 
+### Recommended setup: browser fetches, backend verifies
+
+When the captcha protects a form handled by your own backend (login, sign-up), let the browser only fetch captchas and let the backend verify the answer. Then nobody on the internet can submit guesses to the service directly.
+
+```text
+Browser ──GET /captcha/get-data──▶ Nginx ──▶ go-captcha-service   (public, rate limited)
+Browser ──POST form + captchaKey + answer──▶ your backend
+Your backend ──POST check-data + X-API-Key──▶ go-captcha-service  (internal network only)
+```
+
+| Endpoint | Called by | Exposed through Nginx |
+|---|---|---|
+| `GET /api/v1/public/get-data` | browser | yes |
+| `POST /api/v1/public/check-data` | your backend | no |
+| `GET /api/v1/public/check-status` | your backend (only if you use it) | no |
+| `/api/v1/manage/*`, `/rate-limit`, `/status/health` | operators, health checks | no |
+
+Nginx (only `get-data` is public; everything else under the prefix returns 404):
+
+```nginx
+# http { } level
+limit_req_zone $binary_remote_addr zone=captcha_get_data:10m rate=10r/s;
+
+# server { } of the public site
+location = /captcha/get-data {
+    limit_except GET { deny all; }
+    limit_req zone=captcha_get_data burst=20 nodelay;
+    limit_req_status 429;
+    client_max_body_size 1k;
+
+    # The query string (?id=...) is passed through.
+    proxy_pass http://go-captcha-service:8080/api/v1/public/get-data;
+    proxy_set_header Host $host;
+    # Append the client address (required for trusted_proxies, see below).
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+
+location ^~ /captcha/ {
+    return 404;
+}
+```
+
+Backend:
+- Call the service directly on the internal network (e.g. `http://go-captcha-service:8080`), not through the public Nginx prefix.
+- Send `X-API-Key` on every call to `check-data` / `check-status`.
+- Use a fixed captcha `id` on the server side (e.g. `slide-default`). Never forward an `id` taken from the request: the client must not choose which captcha type the answer is checked against.
+- Require the captcha on every request of the protected form, and verify it before any other work (e.g. before looking up the user).
+- Accept a captcha key only once: treat `check-data` returning `ok` as consumed and reject the same key afterwards.
+- If the backend cannot reach the service directly, expose `check-data` through Nginx only to the backend's addresses (`allow <backend subnet>; deny all;`).
+
+Frontend:
+- Fetch the captcha from the public `get-data` location and render it.
+- Send `captchaKey` and the answer to your backend together with the form. Do not call `check-data` or `check-status` from the browser.
+- On a failed check, fetch a new captcha: a key cannot be retried.
+
+Service (`config.json`):
+
+```json
+"cache_ttl": 120,
+"api_keys": ["<long random secret>"],
+"auth_apis": [
+  "/api/v1/public/check-data",
+  "/api/v1/public/check-status"
+],
+"trusted_proxies": ["<Nginx address or subnet>"],
+"per_ip_rate_limit_qps": 5,
+"per_ip_rate_limit_burst": 20,
+"bind_captcha_to_client_ip": false
+```
+
+- List every endpoint you want protected in `auth_apis` if your version replaces the defaults with this list.
+- Enable `per_ip_rate_limit_*` only together with `trusted_proxies` pointing at Nginx; otherwise every client shares Nginx's address and one bucket.
+- Keep `bind_captcha_to_client_ip` off in this setup: `get-data` comes from the browser and `check-data` from the backend, so their addresses differ.
+- Do not publish the gRPC port (50051) to the internet.
+
+Rollout order: deploy the backend that sends `X-API-Key` and uses a fixed `id` first; then enable `api_keys` / `auth_apis` in the service and switch Nginx to the configuration above. Enabling the keys earlier rejects every check and nobody can log in.
+
+Check after rollout:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' 'https://example.com/captcha/get-data?id=slide-default'   # 200
+curl -s -o /dev/null -w '%{http_code}\n' -X POST 'https://example.com/captcha/check-data'          # 404
+curl -s -o /dev/null -w '%{http_code}\n' 'https://example.com/captcha/manage/get-config'           # 404
+# from the backend network: the service requires the key
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"id":"slide-default","captchaKey":"x","value":"1,1"}' \
+  http://go-captcha-service:8080/api/v1/public/check-data                                       # 401 missing API Key
+```
+
 <br/>
 <br/>
 
