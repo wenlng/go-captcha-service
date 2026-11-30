@@ -340,7 +340,7 @@ func NewApp() (*App, error) {
 		logger.Fatal("[App] Failed to setup gocaptcha: ", zap.Error(err))
 	}
 	dgc.RegisterHotCallback("GENERATE_CAPTCHA", func(captchaConfig *config2.DynamicCaptchaConfig, callbackType config2.HotCallbackType) {
-		err = captcha.HotSetup(captchaConfig)
+		err := captcha.HotSetup(captchaConfig)
 		if err != nil {
 			logger.Error("[App] Failed to hot update gocaptcha, without any change: ", zap.Error(err))
 		}
