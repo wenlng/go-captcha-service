@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -153,23 +154,27 @@ func CircuitBreakerMiddleware(breaker *gobreaker.CircuitBreaker, logger *zap.Log
 func CORSMiddleware(dc *config.DynamicConfig, logger *zap.Logger) HTTPMiddleware {
 	return func(next HandlerFunc) HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if !dc.Get().EnableCors {
+			cfg := dc.Get()
+			if !cfg.EnableCors {
 				next(w, r)
 				return
 			}
 
 			origin := r.Header.Get("Origin")
+			allowedOrigins := cfg.CorsAllowedOrigins
 
-			allowedOrigins := []string{"*"}
-			allowOrigin := "*"
-			for _, allowed := range allowedOrigins {
-				if allowed == "*" || allowed == origin {
-					allowOrigin = origin
-					break
+			if len(allowedOrigins) == 0 || isWildcardOrigins(allowedOrigins) {
+				// No whitelist: allow any origin, but never with credentials.
+				// "*" cannot be combined with Access-Control-Allow-Credentials.
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+			} else {
+				w.Header().Add("Vary", "Origin")
+				if origin != "" && isOriginAllowed(origin, allowedOrigins) {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Access-Control-Allow-Credentials", "true")
 				}
 			}
 
-			w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 
 			if requestedHeaders := r.Header.Get("Access-Control-Request-Headers"); requestedHeaders != "" {
@@ -178,23 +183,37 @@ func CORSMiddleware(dc *config.DynamicConfig, logger *zap.Logger) HTTPMiddleware
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Custom-Header")
 			}
 
-			w.Header().Set("Access-Control-Max-Age", "86400")          // CacheMgr preflight response for 24 hours
-			w.Header().Set("Access-Control-Allow-Credentials", "true") // Allow credentials if needed
+			w.Header().Set("Access-Control-Max-Age", "86400") // Cache preflight response for 24 hours
 
 			// Handle preflight (OPTIONS) requests
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-
-			// Processing precheck requests
-			if r.Method == "OPTIONS" {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
 			next(w, r)
 		}
 	}
+}
+
+// isOriginAllowed reports whether origin exactly matches an entry of the
+// whitelist. The comparison is case-insensitive because scheme and host are.
+func isOriginAllowed(origin string, allowed []string) bool {
+	if strings.EqualFold(origin, "null") {
+		// Opaque origins (sandboxed iframes, file: pages) are never trusted.
+		return false
+	}
+	for _, a := range allowed {
+		if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(a), "/"), origin) {
+			return true
+		}
+	}
+	return false
+}
+
+// isWildcardOrigins reports whether the whitelist is just "*", which means
+// "any origin, without credentials" (same as an empty whitelist).
+func isWildcardOrigins(allowed []string) bool {
+	return len(allowed) == 1 && strings.TrimSpace(allowed[0]) == "*"
 }
 
 // DynamicLimiter manages dynamic rate limiting

@@ -28,25 +28,30 @@ const (
 type Config struct {
 	ServiceNode int64 `json:"service_node"`
 
-	ConfigVersion  int64    `json:"config_version"`
-	ServiceName    string   `json:"service_name"`
-	HTTPHost       string   `json:"http_host"`
-	HTTPPort       string   `json:"http_port"`
-	GRPCHost       string   `json:"grpc_host"`
-	GRPCPort       string   `json:"grpc_port"`
-	CacheAddrs     string   `json:"cache_addrs"`
-	CacheUsername  string   `json:"cache_username"`
-	CachePassword  string   `json:"cache_password"`
-	CacheDB        string   `json:"cache_db"`
-	CacheType      string   `json:"cache_type"` // redis, memory, etcd, memcache
-	CacheTTL       int      `json:"cache_ttl"`  // seconds
-	CacheKeyPrefix string   `json:"cache_key_prefix"`
-	RateLimitQPS   int      `json:"rate_limit_qps"`
-	RateLimitBurst int      `json:"rate_limit_burst"`
-	EnableCors     bool     `json:"enable_cors"`
-	APIKeys        []string `json:"api_keys"`
-	AuthAPIs       []string `json:"auth_apis"`
-	LogLevel       string   `json:"log_level"` // error, debug, info, none
+	ConfigVersion  int64  `json:"config_version"`
+	ServiceName    string `json:"service_name"`
+	HTTPHost       string `json:"http_host"`
+	HTTPPort       string `json:"http_port"`
+	GRPCHost       string `json:"grpc_host"`
+	GRPCPort       string `json:"grpc_port"`
+	CacheAddrs     string `json:"cache_addrs"`
+	CacheUsername  string `json:"cache_username"`
+	CachePassword  string `json:"cache_password"`
+	CacheDB        string `json:"cache_db"`
+	CacheType      string `json:"cache_type"` // redis, memory, etcd, memcache
+	CacheTTL       int    `json:"cache_ttl"`  // seconds
+	CacheKeyPrefix string `json:"cache_key_prefix"`
+	RateLimitQPS   int    `json:"rate_limit_qps"`
+	RateLimitBurst int    `json:"rate_limit_burst"`
+	EnableCors     bool   `json:"enable_cors"`
+	// CorsAllowedOrigins lists the only origins that may call the API
+	// cross-origin; listed origins are also allowed credentials. When empty
+	// (or ["*"]), any origin is allowed without credentials
+	// ("Access-Control-Allow-Origin: *").
+	CorsAllowedOrigins []string `json:"cors_allowed_origins"`
+	APIKeys            []string `json:"api_keys"`
+	AuthAPIs           []string `json:"auth_apis"`
+	LogLevel           string   `json:"log_level"` // error, debug, info, none
 
 	EnableDynamicConfig         bool   `json:"enable_dynamic_config"`
 	DynamicConfigType           string `json:"dynamic_config_type"` // etcd, zookeeper, consul, nacos
@@ -277,6 +282,7 @@ func (dc *DynamicConfig) HotUpdate(cfg Config) error {
 	dc.Config.CacheType = cfg.CacheType
 	dc.Config.CacheTTL = cfg.CacheTTL
 	dc.Config.CacheKeyPrefix = cfg.CacheKeyPrefix
+	dc.Config.CorsAllowedOrigins = cfg.CorsAllowedOrigins
 
 	if cfg.RateLimitQPS > 0 {
 		dc.Config.RateLimitQPS = cfg.RateLimitQPS

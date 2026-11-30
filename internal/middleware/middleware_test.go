@@ -401,3 +401,90 @@ func TestManageEndpointsProtectedWithCustomAuthAPIs(t *testing.T) {
 		&grpc.UnaryServerInfo{FullMethod: "/gocaptcha.GoCaptchaService/DelStatusInfo"}, grpcHandler)
 	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 }
+
+func TestCORSMiddleware(t *testing.T) {
+	logger := zap.NewNop()
+	next := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }
+
+	run := func(origins []string, method, origin string) *httptest.ResponseRecorder {
+		cfg := config.DefaultConfig()
+		cfg.EnableCors = true
+		cfg.CorsAllowedOrigins = origins
+		dc := &config.DynamicConfig{Config: cfg}
+
+		req := httptest.NewRequest(method, "/api/v1/public/get-data", nil)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rr := httptest.NewRecorder()
+		CORSMiddleware(dc, logger)(next)(rr, req)
+		return rr
+	}
+
+	t.Run("NoWhitelistUsesWildcardWithoutCredentials", func(t *testing.T) {
+		rr := run(nil, http.MethodGet, "https://evil.example")
+		assert.Equal(t, "*", rr.Header().Get("Access-Control-Allow-Origin"))
+		assert.Empty(t, rr.Header().Get("Access-Control-Allow-Credentials"))
+		assert.Equal(t, http.StatusOK, rr.Code)
+	})
+
+	t.Run("WhitelistedOriginIsReflectedWithCredentials", func(t *testing.T) {
+		rr := run([]string{"https://app.example"}, http.MethodGet, "https://app.example")
+		assert.Equal(t, "https://app.example", rr.Header().Get("Access-Control-Allow-Origin"))
+		assert.Equal(t, "true", rr.Header().Get("Access-Control-Allow-Credentials"))
+		assert.Contains(t, rr.Header().Values("Vary"), "Origin")
+	})
+
+	t.Run("WhitelistMatchIgnoresCaseAndTrailingSlash", func(t *testing.T) {
+		rr := run([]string{"https://App.Example/"}, http.MethodGet, "https://app.example")
+		assert.Equal(t, "https://app.example", rr.Header().Get("Access-Control-Allow-Origin"))
+	})
+
+	t.Run("UnknownOriginGetsNoCORSHeaders", func(t *testing.T) {
+		for _, origin := range []string{
+			"https://evil.example",
+			"https://app.example.evil.example",
+			"http://app.example",
+			"null",
+		} {
+			rr := run([]string{"https://app.example"}, http.MethodGet, origin)
+			assert.Empty(t, rr.Header().Get("Access-Control-Allow-Origin"), origin)
+			assert.Empty(t, rr.Header().Get("Access-Control-Allow-Credentials"), origin)
+		}
+	})
+
+	t.Run("WildcardEntryBehavesLikeEmptyList", func(t *testing.T) {
+		rr := run([]string{"*"}, http.MethodGet, "https://any.example")
+		assert.Equal(t, "*", rr.Header().Get("Access-Control-Allow-Origin"))
+		assert.Empty(t, rr.Header().Get("Access-Control-Allow-Credentials"))
+	})
+
+	t.Run("NullOriginNeverAllowed", func(t *testing.T) {
+		rr := run([]string{"null", "https://app.example"}, http.MethodGet, "null")
+		assert.Empty(t, rr.Header().Get("Access-Control-Allow-Origin"))
+	})
+
+	t.Run("EntryWhitespaceIgnored", func(t *testing.T) {
+		rr := run([]string{" https://app.example "}, http.MethodGet, "https://app.example")
+		assert.Equal(t, "https://app.example", rr.Header().Get("Access-Control-Allow-Origin"))
+	})
+
+	t.Run("NoOriginHeaderWithWhitelist", func(t *testing.T) {
+		rr := run([]string{"https://app.example"}, http.MethodGet, "")
+		assert.Empty(t, rr.Header().Get("Access-Control-Allow-Origin"))
+		assert.Contains(t, rr.Header().Values("Vary"), "Origin")
+		assert.Equal(t, http.StatusOK, rr.Code)
+	})
+
+	t.Run("PreflightFromDisallowedOrigin", func(t *testing.T) {
+		rr := run([]string{"https://app.example"}, http.MethodOptions, "https://evil.example")
+		assert.Equal(t, http.StatusNoContent, rr.Code)
+		assert.Empty(t, rr.Header().Get("Access-Control-Allow-Origin"))
+	})
+
+	t.Run("Preflight", func(t *testing.T) {
+		rr := run([]string{"https://app.example"}, http.MethodOptions, "https://app.example")
+		assert.Equal(t, http.StatusNoContent, rr.Code)
+		assert.Equal(t, "https://app.example", rr.Header().Get("Access-Control-Allow-Origin"))
+	})
+}

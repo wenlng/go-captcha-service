@@ -697,6 +697,7 @@ server {
    "rate_limit_qps": 1000,
    "rate_limit_burst": 1000,
    "enable_cors": true,
+   "cors_allowed_origins": [],
    "log_level": "info",
    "api_keys": ["xxxx-xxxx-xxx"]
 }
