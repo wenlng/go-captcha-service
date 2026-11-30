@@ -77,6 +77,13 @@ type Config struct {
 	ServiceDiscoveryTlsCaFile      string `json:"service_discovery_tls_ca_file"`
 }
 
+// mandatoryAuthAPIs lists endpoints that always require an API key, even when
+// auth_apis is overridden in the configuration. These endpoints change the
+// behaviour of the whole service and must never be exposed anonymously.
+var mandatoryAuthAPIs = []string{
+	"/rate-limit",
+}
+
 // GetAuthAPIs ..
 func (cfg *Config) GetAuthAPIs() map[string]struct{} {
 	apisMap := make(map[string]struct{})
@@ -87,6 +94,9 @@ func (cfg *Config) GetAuthAPIs() map[string]struct{} {
 	}
 
 	for _, key := range authApis {
+		apisMap[key] = struct{}{}
+	}
+	for _, key := range mandatoryAuthAPIs {
 		apisMap[key] = struct{}{}
 	}
 
@@ -585,6 +595,7 @@ func DefaultConfig() Config {
 func getDefaultAuthAPIs() []string {
 	return []string{
 		// http
+		"/rate-limit",
 		"/api/v1/manage/get-status-info",
 		"/api/v1/manage/del-status-info",
 		"/api/v1/manage/upload-resource",

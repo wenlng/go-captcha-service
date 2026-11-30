@@ -50,6 +50,7 @@
   "log_level": "info",
   "api_keys": ["my-secret-key-123", "another-key-456", "another-key-789"],
   "auth_apis": [
+    "/rate-limit",
     "/api/v1/manage/get-status-info",
     "/api/v1/manage/del-status-info",
     "/api/v1/manage/upload-resource",

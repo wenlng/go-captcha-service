@@ -222,3 +222,37 @@ func TestGRPCInterceptor(t *testing.T) {
 		assert.Equal(t, codes.Unauthenticated, status.Code(err))
 	})
 }
+
+func TestRateLimitEndpointRequiresAPIKey(t *testing.T) {
+	logger := zap.NewNop()
+	limiter := NewDynamicLimiter(1000, 1000)
+	handler := RateLimitHandler(limiter, logger)
+
+	newReq := func() *http.Request {
+		return httptest.NewRequest("POST", "/rate-limit", strings.NewReader(`{"qps":1,"burst":1}`))
+	}
+
+	t.Run("NoKeysConfigured", func(t *testing.T) {
+		dc := &config.DynamicConfig{Config: config.DefaultConfig()}
+		rr := httptest.NewRecorder()
+		APIKeyMiddleware(dc, logger)(handler)(rr, newReq())
+		assert.Equal(t, http.StatusUnauthorized, rr.Code)
+	})
+
+	t.Run("CustomAuthAPIsWithoutRateLimit", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.APIKeys = []string{"valid-key"}
+		cfg.AuthAPIs = []string{"/api/v1/manage/get-config"}
+		dc := &config.DynamicConfig{Config: cfg}
+
+		rr := httptest.NewRecorder()
+		APIKeyMiddleware(dc, logger)(handler)(rr, newReq())
+		assert.Equal(t, http.StatusUnauthorized, rr.Code)
+
+		req := newReq()
+		req.Header.Set("X-API-Key", "valid-key")
+		rr = httptest.NewRecorder()
+		APIKeyMiddleware(dc, logger)(handler)(rr, req)
+		assert.Equal(t, http.StatusOK, rr.Code)
+	})
+}

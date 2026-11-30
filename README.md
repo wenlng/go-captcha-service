@@ -742,8 +742,9 @@ The service uses two configuration files: `config.json` for service runtime para
 - `enable_cors` (boolean): Enables CORS, default `true`.
 - `log_level` (string): Log level (`debug`, `info`, `warn`, `error`), default `info`.
 - `api_keys` (string array): API authentication keys.
-- `auth_apis` (string array): Auth APIs：
-    - default: ["/api/v1/manage/get-status-info",
+- `auth_apis` (string array): Auth APIs. `/rate-limit` always requires an API key, even if it is not listed here, so it cannot be used until `api_keys` is set：
+    - default: ["/rate-limit",
+      "/api/v1/manage/get-status-info",
       "/api/v1/manage/del-status-info",
       "/api/v1/manage/upload-resource",
       "/api/v1/manage/delete-resource",

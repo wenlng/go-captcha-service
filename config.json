@@ -51,6 +51,7 @@
   "log_level": "info",
   "api_keys": [],
   "auth_apis": [
+    "/rate-limit",
     "/api/v1/manage/get-status-info",
     "/api/v1/manage/del-status-info",
     "/api/v1/manage/upload-resource",

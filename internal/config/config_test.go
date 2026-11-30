@@ -126,3 +126,17 @@ func TestDynamicConfig(t *testing.T) {
 	assert.Equal(t, []string{"key2", "key3"}, cfg.APIKeys)
 	assert.Equal(t, 2000, cfg.RateLimitQPS)
 }
+
+func TestRateLimitEndpointAlwaysRequiresAuth(t *testing.T) {
+	cfg := DefaultConfig()
+	_, ok := cfg.GetAuthAPIs()["/rate-limit"]
+	assert.True(t, ok, "default auth_apis must protect /rate-limit")
+
+	// An explicit auth_apis list that omits /rate-limit must not expose it.
+	cfg.AuthAPIs = []string{"/api/v1/manage/get-config"}
+	apis := cfg.GetAuthAPIs()
+	_, ok = apis["/rate-limit"]
+	assert.True(t, ok, "/rate-limit must stay protected when auth_apis is overridden")
+	_, ok = apis["/api/v1/manage/get-config"]
+	assert.True(t, ok)
+}
