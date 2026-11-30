@@ -3,6 +3,8 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,9 +14,11 @@ import (
 	"github.com/sony/gobreaker"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
 	"github.com/wenlng/go-captcha-service/internal/config"
@@ -255,4 +259,145 @@ func TestRateLimitEndpointRequiresAPIKey(t *testing.T) {
 		APIKeyMiddleware(dc, logger)(handler)(rr, req)
 		assert.Equal(t, http.StatusOK, rr.Code)
 	})
+}
+
+func TestAPIKeyMiddlewareMultipleKeys(t *testing.T) {
+	logger := zap.NewNop()
+	dc := &config.DynamicConfig{
+		Config: config.Config{
+			APIKeys:  []string{"first-key", "second-key"},
+			AuthAPIs: []string{"/test"},
+		},
+	}
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}
+	breaker := gobreaker.NewCircuitBreaker(gobreaker.Settings{Name: "grpc-multi"})
+	interceptor := UnaryServerInterceptor(dc, logger, breaker)
+	grpcHandler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return "success", nil
+	}
+
+	for _, tc := range []struct {
+		key   string
+		valid bool
+	}{
+		{"first-key", true},
+		{"second-key", true},
+		{"second-ke", false},
+		{"second-keyy", false},
+		{"Second-key", false},
+	} {
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("X-API-Key", tc.key)
+		rr := httptest.NewRecorder()
+		APIKeyMiddleware(dc, logger)(handler)(rr, req)
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("x-api-key", tc.key))
+		_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/test"}, grpcHandler)
+		if tc.valid {
+			assert.Equal(t, http.StatusOK, rr.Code, tc.key)
+			assert.NoError(t, err, tc.key)
+		} else {
+			assert.Equal(t, http.StatusUnauthorized, rr.Code, tc.key)
+			assert.Equal(t, codes.Unauthenticated, status.Code(err), tc.key)
+		}
+	}
+}
+
+// assertKeyNotLogged checks that no log entry contains the rejected key in its
+// message or in any field, and that the invalid-key entry carries only the
+// client address.
+func assertKeyNotLogged(t *testing.T, logs *observer.ObservedLogs, key, client string) {
+	t.Helper()
+	entries := logs.All()
+	if !assert.NotEmpty(t, entries) {
+		return
+	}
+	found := false
+	for _, e := range entries {
+		assert.NotContains(t, e.Message, key)
+		fields := e.ContextMap()
+		for name, value := range fields {
+			assert.NotContains(t, fmt.Sprint(value), key, "field %q leaks the API key", name)
+		}
+		if e.Message == "[HttpMiddleware] Invalid API Key" || e.Message == "[GrpcMiddleware] Invalid API Key" {
+			found = true
+			assert.Equal(t, map[string]interface{}{"client": client}, fields)
+		}
+	}
+	assert.True(t, found, "invalid API key entry not logged")
+}
+
+func TestRejectedAPIKeyIsNotLogged(t *testing.T) {
+	const rejected = "near-miss-of-a-real-secret-key"
+	dc := &config.DynamicConfig{
+		Config: config.Config{
+			APIKeys:  []string{"near-miss-of-a-real-secret-kez"},
+			AuthAPIs: []string{"/test"},
+		},
+	}
+
+	t.Run("HTTP", func(t *testing.T) {
+		core, logs := observer.New(zap.DebugLevel)
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.RemoteAddr = "192.0.2.10:4321"
+		req.Header.Set("X-API-Key", rejected)
+		rr := httptest.NewRecorder()
+		APIKeyMiddleware(dc, zap.New(core))(handler)(rr, req)
+		assert.Equal(t, http.StatusUnauthorized, rr.Code)
+		var resp ErrorResponse
+		json.NewDecoder(rr.Body).Decode(&resp)
+		assert.Equal(t, "invalid API Key", resp.Message)
+		assertKeyNotLogged(t, logs, rejected, "192.0.2.10:4321")
+	})
+
+	t.Run("gRPC", func(t *testing.T) {
+		core, logs := observer.New(zap.DebugLevel)
+		breaker := gobreaker.NewCircuitBreaker(gobreaker.Settings{Name: "grpc-log"})
+		interceptor := UnaryServerInterceptor(dc, zap.New(core), breaker)
+		handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+			return "success", nil
+		}
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("x-api-key", rejected))
+		ctx = peer.NewContext(ctx, &peer.Peer{Addr: &net.TCPAddr{IP: net.ParseIP("192.0.2.20"), Port: 5555}})
+		_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/test"}, handler)
+		assert.Equal(t, codes.Unauthenticated, status.Code(err))
+		assert.Equal(t, "invalid API Key", status.Convert(err).Message())
+		assertKeyNotLogged(t, logs, rejected, "192.0.2.20:5555")
+	})
+}
+
+func TestManageEndpointsProtectedWithCustomAuthAPIs(t *testing.T) {
+	logger := zap.NewNop()
+	cfg := config.DefaultConfig()
+	cfg.APIKeys = []string{"valid-key"}
+	cfg.AuthAPIs = []string{"/custom"}
+	dc := &config.DynamicConfig{Config: cfg}
+
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}
+	for _, path := range []string{"/api/v1/manage/get-config", "/api/v1/manage/upload-resource", "/custom"} {
+		rr := httptest.NewRecorder()
+		APIKeyMiddleware(dc, logger)(handler)(rr, httptest.NewRequest("GET", path, nil))
+		assert.Equal(t, http.StatusUnauthorized, rr.Code, path)
+
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("X-API-Key", "valid-key")
+		rr = httptest.NewRecorder()
+		APIKeyMiddleware(dc, logger)(handler)(rr, req)
+		assert.Equal(t, http.StatusOK, rr.Code, path)
+	}
+
+	breaker := gobreaker.NewCircuitBreaker(gobreaker.Settings{Name: "grpc-manage"})
+	interceptor := UnaryServerInterceptor(dc, logger, breaker)
+	grpcHandler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return "success", nil
+	}
+	_, err := interceptor(context.Background(), nil,
+		&grpc.UnaryServerInfo{FullMethod: "/gocaptcha.GoCaptchaService/DelStatusInfo"}, grpcHandler)
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 }

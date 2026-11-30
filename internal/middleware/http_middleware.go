@@ -73,21 +73,22 @@ func APIKeyMiddleware(dc *config.DynamicConfig, logger *zap.Logger) HTTPMiddlewa
 				return
 			}
 
-			apiKeyMap := cfg.GetAPIKeys()
-			if len(apiKeyMap) == 0 {
-				logger.Warn("[HttpMiddleware] Missing API Key")
+			if !cfg.HasAPIKeys() {
+				logger.Warn("[HttpMiddleware] Missing API Key", zap.String("client", r.RemoteAddr))
 				WriteError(w, http.StatusUnauthorized, "missing API Key")
 				return
 			}
 
 			apiKey := r.Header.Get("X-API-Key")
 			if apiKey == "" {
-				logger.Warn("[HttpMiddleware] Missing API Key")
+				logger.Warn("[HttpMiddleware] Missing API Key", zap.String("client", r.RemoteAddr))
 				WriteError(w, http.StatusUnauthorized, "missing API Key")
 				return
 			}
-			if _, exists := apiKeyMap[apiKey]; !exists {
-				logger.Warn("[HttpMiddleware] Invalid API Key", zap.String("key", apiKey))
+			if !cfg.IsValidAPIKey(apiKey) {
+				// Never log the rejected key or anything derived from it:
+				// rejected keys are often mistyped real keys.
+				logger.Warn("[HttpMiddleware] Invalid API Key", zap.String("client", r.RemoteAddr))
 				WriteError(w, http.StatusUnauthorized, "invalid API Key")
 				return
 			}

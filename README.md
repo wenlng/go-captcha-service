@@ -742,7 +742,7 @@ The service uses two configuration files: `config.json` for service runtime para
 - `enable_cors` (boolean): Enables CORS, default `true`.
 - `log_level` (string): Log level (`debug`, `info`, `warn`, `error`), default `info`.
 - `api_keys` (string array): API authentication keys.
-- `auth_apis` (string array): Auth APIs. `/rate-limit` always requires an API key, even if it is not listed here, so it cannot be used until `api_keys` is set：
+- `auth_apis` (string array): Additional APIs that require an API key. The default APIs listed below (`/rate-limit`, every `/api/v1/manage/*` endpoint and the gRPC `GetStatusInfo`/`DelStatusInfo` methods) always require an API key, even if they are not listed here, so they cannot be used until `api_keys` is set. This list can only add APIs to the protected set, it cannot remove a default one:
     - default: ["/rate-limit",
       "/api/v1/manage/get-status-info",
       "/api/v1/manage/del-status-info",

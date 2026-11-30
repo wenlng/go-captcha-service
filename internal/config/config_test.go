@@ -140,3 +140,46 @@ func TestRateLimitEndpointAlwaysRequiresAuth(t *testing.T) {
 	_, ok = apis["/api/v1/manage/get-config"]
 	assert.True(t, ok)
 }
+
+func TestAuthAPIsOverrideKeepsDefaultEndpoints(t *testing.T) {
+	cfg := DefaultConfig()
+	// An override that lists none of the built-in endpoints must not expose
+	// any of them, and the extra endpoint must be protected as well.
+	cfg.AuthAPIs = []string{"/api/v1/public/get-data"}
+	apis := cfg.GetAuthAPIs()
+	for _, api := range getDefaultAuthAPIs() {
+		_, ok := apis[api]
+		assert.True(t, ok, "%s must stay protected when auth_apis is overridden", api)
+	}
+	for _, api := range []string{
+		"/api/v1/manage/get-config",
+		"/api/v1/manage/update-hot-config",
+		"/gocaptcha.GoCaptchaService/GetStatusInfo",
+		"/gocaptcha.GoCaptchaService/DelStatusInfo",
+	} {
+		_, ok := apis[api]
+		assert.True(t, ok, api)
+	}
+	_, ok := apis["/api/v1/public/get-data"]
+	assert.True(t, ok)
+	assert.Len(t, apis, len(getDefaultAuthAPIs())+1)
+}
+
+func TestIsValidAPIKey(t *testing.T) {
+	cfg := Config{APIKeys: []string{"key1", "a-much-longer-key-2"}}
+	assert.True(t, cfg.HasAPIKeys())
+	assert.True(t, cfg.IsValidAPIKey("key1"))
+	assert.True(t, cfg.IsValidAPIKey("a-much-longer-key-2"))
+	assert.False(t, cfg.IsValidAPIKey(""))
+	assert.False(t, cfg.IsValidAPIKey("key"))
+	assert.False(t, cfg.IsValidAPIKey("key10"))
+	assert.False(t, cfg.IsValidAPIKey("KEY1"))
+
+	empty := Config{}
+	assert.False(t, empty.HasAPIKeys())
+	assert.False(t, empty.IsValidAPIKey("key1"))
+
+	// An empty configured key must never match.
+	withEmpty := Config{APIKeys: []string{""}}
+	assert.False(t, withEmpty.IsValidAPIKey(""))
+}

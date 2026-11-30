@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -77,40 +79,57 @@ type Config struct {
 	ServiceDiscoveryTlsCaFile      string `json:"service_discovery_tls_ca_file"`
 }
 
-// mandatoryAuthAPIs lists endpoints that always require an API key, even when
-// auth_apis is overridden in the configuration. These endpoints change the
-// behaviour of the whole service and must never be exposed anonymously.
-var mandatoryAuthAPIs = []string{
-	"/rate-limit",
-}
-
-// GetAuthAPIs ..
+// GetAuthAPIs returns the set of HTTP paths and gRPC methods that require an
+// API key.
+//
+// Every built-in protected endpoint (see getDefaultAuthAPIs: /rate-limit, all
+// /api/v1/manage/* endpoints and the gRPC GetStatusInfo/DelStatusInfo methods)
+// is always included, even when auth_apis is overridden in the configuration.
+// These endpoints read or change service-wide state and must never be exposed
+// anonymously because an operator listed only some of them. auth_apis can
+// therefore only add endpoints to the protected set, never remove one.
 func (cfg *Config) GetAuthAPIs() map[string]struct{} {
 	apisMap := make(map[string]struct{})
 
-	authApis := getDefaultAuthAPIs()
-	if len(cfg.AuthAPIs) > 0 {
-		authApis = cfg.AuthAPIs
-	}
-
-	for _, key := range authApis {
+	for _, key := range getDefaultAuthAPIs() {
 		apisMap[key] = struct{}{}
 	}
-	for _, key := range mandatoryAuthAPIs {
+	for _, key := range cfg.AuthAPIs {
 		apisMap[key] = struct{}{}
 	}
 
 	return apisMap
 }
 
-// GetAPIKeys ..
-func (cfg *Config) GetAPIKeys() map[string]struct{} {
-	apiKeyMap := make(map[string]struct{})
-	for _, key := range cfg.APIKeys {
-		apiKeyMap[key] = struct{}{}
+// HasAPIKeys reports whether at least one API key is configured.
+func (cfg *Config) HasAPIKeys() bool {
+	return len(cfg.APIKeys) > 0
+}
+
+// IsValidAPIKey reports whether key matches one of the configured API keys.
+//
+// The comparison is done in constant time with respect to the key contents:
+// both the candidate and every configured key are hashed with SHA-256 so that
+// the compared values always have the same length, the digests are compared
+// with subtle.ConstantTimeCompare, and all configured keys are checked without
+// an early exit. Only the number of configured keys influences the timing.
+// An empty candidate never matches.
+func (cfg *Config) IsValidAPIKey(key string) bool {
+	if key == "" {
+		return false
 	}
 
-	return apiKeyMap
+	candidate := sha256.Sum256([]byte(key))
+	match := 0
+	for _, configured := range cfg.APIKeys {
+		if configured == "" {
+			continue
+		}
+		digest := sha256.Sum256([]byte(configured))
+		match |= subtle.ConstantTimeCompare(candidate[:], digest[:])
+	}
+
+	return match == 1
 }
 
 // DynamicConfig .
