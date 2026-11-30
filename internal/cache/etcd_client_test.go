@@ -11,9 +11,6 @@ import (
 
 func TestEtcdClientIntegration(t *testing.T) {
 	addr := integrationAddr(t, envEtcdAddr)
-	t.Skip("known bug: EtcdClient.SetCache attaches the key to a session lease " +
-		"that `defer session.Close()` revokes, so every key is deleted right after " +
-		"it is written; fixed in fix/etcd-cache-lease")
 	prefix := uniquePrefix(t)
 
 	newClient := func(ttl time.Duration) Cache {
