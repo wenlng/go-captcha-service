@@ -528,7 +528,9 @@ server {
 
 ### Recommended setup: browser fetches, backend verifies
 
-When the captcha protects a form handled by your own backend (login, sign-up), let the browser only fetch captchas and let the backend verify the answer. Then nobody on the internet can submit guesses to the service directly.
+When the captcha protects a form handled by your own backend (login, sign-up), let the browser only fetch captchas and let the backend verify the answer. This way, nobody on the internet can submit answers to the service directly. This setup replaces the `/api/v1/public` location of the example above: remove that location, otherwise `check-data` and `check-status` stay public.
+
+In the examples, `/captcha/` is the public Nginx prefix and `go-captcha-service:8080` the service's internal address.
 
 ```text
 Browser ──GET /captcha/get-data──▶ Nginx ──▶ go-captcha-service   (public, rate limited)
@@ -538,7 +540,7 @@ Your backend ──POST check-data + X-API-Key──▶ go-captcha-service  (int
 
 | Endpoint | Called by | Exposed through Nginx |
 |---|---|---|
-| `GET /api/v1/public/get-data` | browser | yes |
+| `GET /api/v1/public/get-data` | browser | yes, as `/captcha/get-data` |
 | `POST /api/v1/public/check-data` | your backend | no |
 | `GET /api/v1/public/check-status` | your backend (only if you use it) | no |
 | `/api/v1/manage/*`, `/rate-limit`, `/status/health` | operators, health checks | no |
@@ -547,19 +549,18 @@ Nginx (only `get-data` is public; everything else under the prefix returns 404):
 
 ```nginx
 # http { } level
-limit_req_zone $binary_remote_addr zone=captcha_get_data:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=captcha_get_data:10m rate=5r/s;
 
 # server { } of the public site
 location = /captcha/get-data {
-    limit_except GET { deny all; }
+    limit_except GET { deny all; }   # GET (and HEAD) only
     limit_req zone=captcha_get_data burst=20 nodelay;
     limit_req_status 429;
-    client_max_body_size 1k;
 
     # The query string (?id=...) is passed through.
     proxy_pass http://go-captcha-service:8080/api/v1/public/get-data;
     proxy_set_header Host $host;
-    # Append the client address (required for trusted_proxies, see below).
+    # Append the client address (used by trusted_proxies, see below).
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 
@@ -573,7 +574,8 @@ Backend:
 - Send `X-API-Key` on every call to `check-data` / `check-status`.
 - Use a fixed captcha `id` on the server side (e.g. `slide-default`). Never forward an `id` taken from the request: the client must not choose which captcha type the answer is checked against.
 - Require the captcha on every request of the protected form, and verify it before any other work (e.g. before looking up the user).
-- Accept a captcha key only once: treat `check-data` returning `ok` as consumed and reject the same key afterwards.
+- Treat only HTTP 200 with `data == "ok"` as success. Anything else (`"failure"`, another status code, a timeout, a network error) is a failure.
+- Accept a captcha key only once. Remember used keys for at least `cache_ttl`. Older versions of the service keep a solved key valid until `cache_ttl` expires, and the same key with the same answer returns `ok` again; with them, also call `DELETE /api/v1/manage/del-status-info?captchaKey=...` (with `X-API-Key`) right after `ok`.
 - If the backend cannot reach the service directly, expose `check-data` through Nginx only to the backend's addresses (`allow <backend subnet>; deny all;`).
 
 Frontend:
@@ -587,32 +589,49 @@ Service (`config.json`):
 "cache_ttl": 120,
 "api_keys": ["<long random secret>"],
 "auth_apis": [
+  "/rate-limit",
   "/api/v1/public/check-data",
-  "/api/v1/public/check-status"
+  "/api/v1/public/check-status",
+  "/api/v1/manage/get-status-info",
+  "/api/v1/manage/del-status-info",
+  "/api/v1/manage/upload-resource",
+  "/api/v1/manage/delete-resource",
+  "/api/v1/manage/get-resource-list",
+  "/api/v1/manage/get-config",
+  "/api/v1/manage/update-hot-config",
+  "/gocaptcha.GoCaptchaService/CheckData",
+  "/gocaptcha.GoCaptchaService/CheckStatus",
+  "/gocaptcha.GoCaptchaService/GetStatusInfo",
+  "/gocaptcha.GoCaptchaService/DelStatusInfo"
 ],
 "trusted_proxies": ["<Nginx address or subnet>"],
-"per_ip_rate_limit_qps": 5,
-"per_ip_rate_limit_burst": 20,
+"per_ip_rate_limit_qps": 0,
 "bind_captcha_to_client_ip": false
 ```
 
-- List every endpoint you want protected in `auth_apis` if your version replaces the defaults with this list.
-- Enable `per_ip_rate_limit_*` only together with `trusted_proxies` pointing at Nginx; otherwise every client shares Nginx's address and one bucket.
-- Keep `bind_captcha_to_client_ip` off in this setup: `get-data` comes from the browser and `check-data` from the backend, so their addresses differ.
+- Keep the full `auth_apis` list. In some versions a non-empty list replaces the defaults, so listing only the new entries would leave the manage endpoints without authentication.
+- Rate-limit `get-data` in Nginx as above and leave the service's `per_ip_rate_limit_qps` at `0` in this setup. The service limit applies to every HTTP call, and all `check-data` calls come from the backend's single address, so a per-IP limit there would throttle every login together. If you enable it anyway, size it for the backend's total traffic.
+- Keep `bind_captcha_to_client_ip` off: `get-data` comes from the browser and `check-data` from the backend, so their addresses differ.
 - Do not publish the gRPC port (50051) to the internet.
 
-Rollout order: deploy the backend that sends `X-API-Key` and uses a fixed `id` first; then enable `api_keys` / `auth_apis` in the service and switch Nginx to the configuration above. Enabling the keys earlier rejects every check and nobody can log in.
+Rollout order:
+1. Backend: sends `X-API-Key`, uses a fixed `id`, accepts each key once, and verifies the captcha itself.
+2. Frontend: posts `captchaKey` and the answer to the backend and no longer calls `check-data` or `check-status`.
+3. Service: set `api_keys` and `auth_apis`. Enabling them before step 1 rejects every check and nobody can log in.
+4. Nginx: switch to the configuration above and remove any location that proxies all of `/api/v1/public`.
 
 Check after rollout:
 
 ```bash
+# public: only get-data works
 curl -s -o /dev/null -w '%{http_code}\n' 'https://example.com/captcha/get-data?id=slide-default'   # 200
-curl -s -o /dev/null -w '%{http_code}\n' -X POST 'https://example.com/captcha/check-data'          # 404
-curl -s -o /dev/null -w '%{http_code}\n' 'https://example.com/captcha/manage/get-config'           # 404
+curl -s -o /dev/null -w '%{http_code}\n' -X POST 'https://example.com/captcha/get-data'             # 403
+curl -s -o /dev/null -w '%{http_code}\n' -X POST 'https://example.com/api/v1/public/check-data'     # 403 or 404
+curl -s -o /dev/null -w '%{http_code}\n' 'https://example.com/api/v1/manage/get-config'            # 403 or 404
 # from the backend network: the service requires the key
-curl -s -X POST -H 'Content-Type: application/json' \
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' \
   -d '{"id":"slide-default","captchaKey":"x","value":"1,1"}' \
-  http://go-captcha-service:8080/api/v1/public/check-data                                       # 401 missing API Key
+  http://go-captcha-service:8080/api/v1/public/check-data                                       # 401
 ```
 
 <br/>
