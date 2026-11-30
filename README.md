@@ -675,6 +675,9 @@ The service uses two configuration files: `config.json` for service runtime para
   
    "rate_limit_qps": 1000,
    "rate_limit_burst": 1000,
+   "per_ip_rate_limit_qps": 0,
+   "per_ip_rate_limit_burst": 0,
+   "trusted_proxies": [],
    "enable_cors": true,
    "cors_allowed_origins": [],
    "log_level": "info",
@@ -740,6 +743,9 @@ The service uses two configuration files: `config.json` for service runtime para
 
 - `rate_limit_qps` (integer): API requests per second limit, default `1000`.
 - `rate_limit_burst` (integer): API burst capacity limit, default `1000`.
+- `per_ip_rate_limit_qps` (number): Maximum HTTP requests per second from one client IP; requests over the limit get `429`. `0` (default) disables the per-IP limit. `/status/health` is exempt. IPv6 clients share one limit per /64. Up to 100,000 active clients are tracked; beyond that, new clients are only subject to the global limit. Recommended for public deployments, e.g. `5`.
+- `per_ip_rate_limit_burst` (integer): Burst size for the per-IP limit; required when `per_ip_rate_limit_qps` is set, e.g. `20`.
+- `trusted_proxies` (string array): IPs or CIDRs of your reverse proxies / load balancers, e.g. `["10.0.0.0/8"]`. Only requests from these addresses have their `X-Forwarded-For` header used to find the client IP (rightmost address that is not a trusted proxy). Leave it empty when clients connect directly. If the service runs behind a proxy and this is not set, all clients share the proxy's IP and therefore one per-IP bucket.
 - `enable_cors` (boolean): Enables CORS, default `true`.
 - `cors_allowed_origins` (string array): When set, only these origins may call the API cross-origin, and they are allowed credentials, e.g. `["https://www.example.com"]`. Matching is exact on scheme, host and port (omit default ports such as `:443`); `null` is never allowed. When empty or `["*"]` (default), any origin is allowed with `Access-Control-Allow-Origin: *` and credentials are not allowed.
 - `log_level` (string): Log level (`debug`, `info`, `warn`, `error`), default `info`.
@@ -1134,6 +1140,9 @@ Hot-reloadable fields in `config.json` include:
 * `rate_limit_qps`
 * `rate_limit_burst`
 * `cors_allowed_origins`
+* `per_ip_rate_limit_qps`
+* `per_ip_rate_limit_burst`
+* `trusted_proxies`
 
 ### Testing
 

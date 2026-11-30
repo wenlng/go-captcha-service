@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,7 +44,13 @@ type Config struct {
 	CacheKeyPrefix string `json:"cache_key_prefix"`
 	RateLimitQPS   int    `json:"rate_limit_qps"`
 	RateLimitBurst int    `json:"rate_limit_burst"`
-	EnableCors     bool   `json:"enable_cors"`
+	// PerIPRateLimitQPS limits HTTP requests per client IP (0 disables it).
+	PerIPRateLimitQPS   float64 `json:"per_ip_rate_limit_qps"`
+	PerIPRateLimitBurst int     `json:"per_ip_rate_limit_burst"`
+	// TrustedProxies lists reverse proxies (IPs or CIDRs) whose
+	// X-Forwarded-For header is used to determine the client IP.
+	TrustedProxies []string `json:"trusted_proxies"`
+	EnableCors     bool     `json:"enable_cors"`
 	// CorsAllowedOrigins lists the only origins that may call the API
 	// cross-origin; listed origins are also allowed credentials. When empty
 	// (or ["*"]), any origin is allowed without credentials
@@ -290,6 +297,9 @@ func (dc *DynamicConfig) HotUpdate(cfg Config) error {
 	if cfg.RateLimitBurst > 0 {
 		dc.Config.RateLimitBurst = cfg.RateLimitBurst
 	}
+	dc.Config.PerIPRateLimitQPS = cfg.PerIPRateLimitQPS
+	dc.Config.PerIPRateLimitBurst = cfg.PerIPRateLimitBurst
+	dc.Config.TrustedProxies = cfg.TrustedProxies
 
 	return nil
 }
@@ -411,6 +421,15 @@ func Validate(config Config) error {
 	}
 	if config.RateLimitBurst <= 0 {
 		return fmt.Errorf("rate_limit_burst must be positive: %d", config.RateLimitBurst)
+	}
+	if config.PerIPRateLimitQPS < 0 {
+		return fmt.Errorf("per_ip_rate_limit_qps must not be negative: %v", config.PerIPRateLimitQPS)
+	}
+	if config.PerIPRateLimitQPS > 0 && config.PerIPRateLimitBurst <= 0 {
+		return fmt.Errorf("per_ip_rate_limit_burst must be positive when per_ip_rate_limit_qps is set: %d", config.PerIPRateLimitBurst)
+	}
+	if err := validateTrustedProxies(config.TrustedProxies); err != nil {
+		return err
 	}
 
 	if len(config.APIKeys) > 0 {
@@ -614,6 +633,24 @@ func DefaultConfig() Config {
 		AuthAPIs:               getDefaultAuthAPIs(),
 		LogLevel:               "info",
 	}
+}
+
+// validateTrustedProxies checks that every entry is an IP address or a CIDR.
+func validateTrustedProxies(list []string) error {
+	for _, item := range list {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			if _, _, err := net.ParseCIDR(item); err != nil {
+				return fmt.Errorf("invalid trusted_proxies entry: %q", item)
+			}
+		} else if net.ParseIP(item) == nil {
+			return fmt.Errorf("invalid trusted_proxies entry: %q", item)
+		}
+	}
+	return nil
 }
 
 // getDefaultAuthAPIs ..

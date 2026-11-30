@@ -46,6 +46,7 @@ type App struct {
 	grpcServer     *grpc.Server
 	cacheBreaker   *gobreaker.CircuitBreaker
 	limiter        *middleware.DynamicLimiter
+	ipLimiter      *middleware.IPRateLimiter
 	captcha        *gocaptcha.GoCaptcha
 }
 
@@ -372,6 +373,7 @@ func NewApp() (*App, error) {
 		configManager:  configManager,
 		cacheBreaker:   cacheBreaker,
 		limiter:        limiter,
+		ipLimiter:      middleware.NewIPRateLimiter(),
 		captcha:        captcha,
 	}, nil
 }
@@ -439,6 +441,8 @@ func (a *App) startHTTPServer(svcCtx *common.SvcContext, cfg *config.Config) err
 
 	middlewares = append(middlewares,
 		middleware.CORSMiddleware(a.dynamicCfg, a.logger),
+		// Per-IP limit runs before API-key checks so that key guessing is throttled too.
+		middleware.PerIPRateLimitMiddleware(a.dynamicCfg, a.ipLimiter, a.logger),
 		middleware.APIKeyMiddleware(a.dynamicCfg, a.logger),
 		middleware.LoggingMiddleware(a.logger),
 		middleware.RateLimitMiddleware(a.limiter, a.logger),
