@@ -92,6 +92,7 @@ func (cl *ClickCaptLogic) GetData(ctx context.Context, id string) (res *adapt.Ca
 		Type:   ttype,
 		Status: 0,
 	}
+	bindClient(ctx, cl.dynamicCfg.Get(), cacheData)
 	cacheDataByte, err := json.Marshal(cacheData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to json marshal: %v", err)
@@ -152,7 +153,7 @@ func (cl *ClickCaptLogic) CheckData(ctx context.Context, key string, dots string
 
 	src := strings.Split(dots, ",")
 	ret := false
-	if (len(dct) * 2) == len(src) {
+	if (len(dct)*2) == len(src) && clientMatches(ctx, cacheCaptData) {
 		for i := 0; i < len(dct); i++ {
 			dot := dct[i]
 			j := i * 2

@@ -132,3 +132,26 @@ func TestJSONBodySizeLimits(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
 	})
 }
+
+func TestHTTPHandlersBindClientIP(t *testing.T) {
+	svcCtx := newTestSvcCtx(t)
+	svcCtx.DynamicConfig.Config.BindCaptchaToClientIP = true
+	svcCtx.DynamicConfig.Config.TrustedProxies = []string{"10.0.0.1"}
+	handlers := NewHTTPHandlers(svcCtx)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/get-data?id=slide-default", nil)
+	req.RemoteAddr = "10.0.0.1:1234"
+	req.Header.Set("X-Forwarded-For", "6.6.6.6, 198.51.100.1")
+	rr := httptest.NewRecorder()
+	handlers.GetDataHandler(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	var data struct {
+		CaptchaKey string `json:"captcha_key"`
+	}
+	require.NoError(t, json.Unmarshal(decodeResponse(t, rr).Data, &data))
+
+	raw, err := svcCtx.CacheMgr.GetCache().GetCache(req.Context(), data.CaptchaKey)
+	require.NoError(t, err)
+	assert.Contains(t, raw, `"client":"198.51.100.1"`)
+}

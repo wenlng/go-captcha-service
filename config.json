@@ -52,6 +52,7 @@
   "grpc_per_ip_rate_limit_qps": 0,
   "grpc_per_ip_rate_limit_burst": 0,
   "trusted_proxies": [],
+  "bind_captcha_to_client_ip": false,
   "enable_cors": true,
   "cors_allowed_origins": [],
   "log_level": "info",

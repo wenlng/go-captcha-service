@@ -55,7 +55,10 @@ type Config struct {
 	// TrustedProxies lists reverse proxies (IPs or CIDRs) whose
 	// X-Forwarded-For header is used to determine the client IP.
 	TrustedProxies []string `json:"trusted_proxies"`
-	EnableCors     bool     `json:"enable_cors"`
+	// BindCaptchaToClientIP makes a captcha verifiable only from the client
+	// IP that requested it.
+	BindCaptchaToClientIP bool `json:"bind_captcha_to_client_ip"`
+	EnableCors            bool `json:"enable_cors"`
 	// CorsAllowedOrigins lists the only origins that may call the API
 	// cross-origin; listed origins are also allowed credentials. When empty
 	// (or ["*"]), any origin is allowed without credentials
@@ -307,6 +310,7 @@ func (dc *DynamicConfig) HotUpdate(cfg Config) error {
 	dc.Config.GRPCPerIPRateLimitQPS = cfg.GRPCPerIPRateLimitQPS
 	dc.Config.GRPCPerIPRateLimitBurst = cfg.GRPCPerIPRateLimitBurst
 	dc.Config.TrustedProxies = cfg.TrustedProxies
+	dc.Config.BindCaptchaToClientIP = cfg.BindCaptchaToClientIP
 
 	return nil
 }

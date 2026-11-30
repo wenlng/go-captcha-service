@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strconv"
 
 	"github.com/wenlng/go-captcha-service/internal/adapt"
@@ -19,6 +20,7 @@ import (
 	"github.com/wenlng/go-captcha-service/internal/logic"
 	"github.com/wenlng/go-captcha-service/proto"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/peer"
 )
 
 // GrpcServer implements the gRPC cache service
@@ -48,8 +50,25 @@ func NewGoCaptchaServer(svcCtx *common.SvcContext) *GrpcServer {
 	}
 }
 
+// withPeerIP annotates ctx with the IP address of the gRPC peer.
+func withPeerIP(ctx context.Context) context.Context {
+	p, ok := peer.FromContext(ctx)
+	if !ok || p.Addr == nil {
+		return ctx
+	}
+	host, _, err := net.SplitHostPort(p.Addr.String())
+	if err != nil {
+		host = p.Addr.String()
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	}
+	return common.WithClientIP(ctx, host)
+}
+
 // GetData handle
 func (s *GrpcServer) GetData(ctx context.Context, req *proto.GetDataRequest) (*proto.GetDataResponse, error) {
+	ctx = withPeerIP(ctx)
 	resp := &proto.GetDataResponse{Code: 0}
 	var err error
 
@@ -103,6 +122,7 @@ func (s *GrpcServer) GetData(ctx context.Context, req *proto.GetDataRequest) (*p
 
 // CheckData handle
 func (s *GrpcServer) CheckData(ctx context.Context, req *proto.CheckDataRequest) (*proto.CheckDataResponse, error) {
+	ctx = withPeerIP(ctx)
 	resp := &proto.CheckDataResponse{Code: 0}
 
 	if req.GetCaptchaKey() == "" || req.GetValue() == "" {

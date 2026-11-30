@@ -92,6 +92,7 @@ func (cl *SlideCaptLogic) GetData(ctx context.Context, id string) (res *adapt.Ca
 		Type:   ttype,
 		Status: 0,
 	}
+	bindClient(ctx, cl.dynamicCfg.Get(), cacheData)
 	cacheDataByte, err := json.Marshal(cacheData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to json marshal: %v", err)
@@ -155,7 +156,7 @@ func (cl *SlideCaptLogic) CheckData(ctx context.Context, key string, dots string
 
 	src := strings.Split(dots, ",")
 	ret := false
-	if 2 == len(src) {
+	if 2 == len(src) && clientMatches(ctx, cacheCaptData) {
 		sx, _ := strconv.Atoi(src[0])
 		sy, _ := strconv.Atoi(src[1])
 		ret = slide.Validate(sx, sy, dct.X, dct.Y, 4)

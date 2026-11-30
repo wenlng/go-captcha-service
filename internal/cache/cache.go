@@ -40,6 +40,9 @@ type CaptCacheData struct {
 	Data   interface{} `json:"data"`
 	Type   int         `json:"type"`
 	Status int         `json:"status"`
+	// Client is the IP address the captcha was issued to. It is set only
+	// when bind_captcha_to_client_ip is enabled.
+	Client string `json:"client,omitempty"`
 }
 
 // CacheManager ..
