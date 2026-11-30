@@ -8,7 +8,6 @@ package gocaptcha
 
 import (
 	"image"
-	"path"
 
 	images "github.com/wenlng/go-captcha-assets/resources/images_v2"
 	"github.com/wenlng/go-captcha-service/internal/helper"
@@ -56,9 +55,10 @@ func genRotateResources(conf config.RotateConfig, resources config.ResourceConfi
 	if len(resources.MasterImage.FileMaps) > 0 {
 		var newImages = make([]image.Image, 0)
 		for _, file := range resources.MasterImage.FileMaps {
-			resourcesPath := helper.GetResourceDirAbsPath()
-			rootDir := resources.MasterImage.FileDir
-			filepath := path.Join(resourcesPath, rootDir, file)
+			filepath, err := helper.ResourceFilePath(resources.MasterImage.FileDir, file)
+			if err != nil {
+				return nil, err
+			}
 
 			img, err := helper.LoadImageData(filepath)
 			if err != nil {

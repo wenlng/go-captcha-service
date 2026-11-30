@@ -472,6 +472,7 @@ docker-compose up -d
   ```shell
   curl -X POST -H "X-API-Key:my-secret-key-123" -F "dirname=imagesdir" -F "files=@/path/to/file1.jpg" -F "files=@/path/to/file2.jpg" http://127.0.0.1:8080/api/v1/manage/upload-resource
   ```
+  Only PNG/JPEG images (`.png`, `.jpg`, `.jpeg`, at most 4096x4096 pixels) and TrueType fonts (`.ttf`, or `.otf` with TrueType outlines; CFF-based OpenType is not supported) are accepted; the file content must match its extension. Existing files are never overwritten.
 
 * Delete Resources
   ```shell
@@ -1086,6 +1087,8 @@ The service uses two configuration files: `config.json` for service runtime para
 - `config_version` (integer): Configuration file version for distributed dynamic configuration management, default `1`.
 
 > resources
+
+All `file_dir` / `file_maps` paths are resolved relative to the `resources` directory and must stay inside it; images larger than 4096x4096 pixels are rejected.
 
 - `version` (string): Resource configuration version to control CAPTCHA instance recreation, default `0.0.1`.
 - `char.languages.chinese` (string array): Chinese character set for click CAPTCHA text, default empty (uses built-in resources).
