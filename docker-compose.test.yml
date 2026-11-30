@@ -1,12 +1,13 @@
 # Backing services for the integration tests (`make test-integration`).
-# Host ports are offset so they do not clash with locally running services.
+# Host ports are offset so they do not clash with locally running services,
+# and bound to 127.0.0.1 because the stores run without authentication.
 name: go-captcha-service-test
 
 services:
   redis:
     image: redis:7.4-alpine
     ports:
-      - "16379:6379"
+      - "127.0.0.1:16379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 1s
@@ -20,7 +21,7 @@ services:
       - --listen-client-urls=http://0.0.0.0:2379
       - --advertise-client-urls=http://127.0.0.1:12379
     ports:
-      - "12379:2379"
+      - "127.0.0.1:12379:2379"
     healthcheck:
       test: ["CMD", "etcdctl", "endpoint", "health"]
       interval: 1s
@@ -30,7 +31,7 @@ services:
   memcached:
     image: memcached:1.6-alpine
     ports:
-      - "21211:11211"
+      - "127.0.0.1:21211:11211"
     healthcheck:
       test: ["CMD-SHELL", "echo stats | nc -w 1 127.0.0.1 11211 | grep -q uptime"]
       interval: 1s
