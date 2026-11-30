@@ -9,6 +9,7 @@ package cache
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/memcachier/mc/v3"
@@ -19,6 +20,8 @@ type MemcacheClient struct {
 	client *mc.Client
 	prefix string
 	ttl    time.Duration
+
+	closeOnce sync.Once
 }
 
 // NewMemcacheClient ..
@@ -167,7 +170,14 @@ func (c *MemcacheClient) DeleteCache(ctx context.Context, key string) error {
 	}
 }
 
-// Close ..
+// Close releases the client's server connections. It waits for in-flight
+// requests to return their connections to the pool (bounded by the library's
+// connection timeout) and is safe to call more than once.
 func (c *MemcacheClient) Close() error {
+	c.closeOnce.Do(func() {
+		if c.client != nil {
+			c.client.Quit()
+		}
+	})
 	return nil
 }

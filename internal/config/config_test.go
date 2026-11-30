@@ -63,6 +63,27 @@ func TestValidate(t *testing.T) {
 	assert.Error(t, Validate(config))
 }
 
+func TestValidateMemcacheTTL(t *testing.T) {
+	config := Config{
+		HTTPPort:       "8080",
+		GRPCPort:       "50051",
+		CacheAddrs:     "localhost:11211",
+		CacheType:      "memcache",
+		CacheTTL:       2592000,
+		RateLimitQPS:   1000,
+		RateLimitBurst: 1000,
+	}
+	assert.NoError(t, Validate(config))
+
+	config.CacheTTL = 2592001
+	assert.ErrorContains(t, Validate(config), "cache_ttl must not exceed 2592000")
+
+	// The 30-day limit is specific to memcache.
+	config.CacheType = "redis"
+	config.CacheAddrs = "localhost:6379"
+	assert.NoError(t, Validate(config))
+}
+
 func TestDynamicConfig(t *testing.T) {
 	configContent := `
 {

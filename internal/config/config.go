@@ -378,6 +378,10 @@ func Load(file string) (Config, error) {
 	return config, nil
 }
 
+// maxMemcacheTTL is the largest relative expiration (30 days, in seconds) that
+// Memcached accepts; larger values are interpreted as absolute Unix timestamps.
+const maxMemcacheTTL = 60 * 60 * 24 * 30
+
 // Validate checks the configuration for validity
 func Validate(config Config) error {
 	if !isValidPort(config.HTTPPort) {
@@ -405,6 +409,11 @@ func Validate(config Config) error {
 
 	if config.CacheTTL <= 0 {
 		return fmt.Errorf("cache_ttl must be positive: %d", config.CacheTTL)
+	}
+	// Memcached treats an expiration above 30 days as an absolute Unix
+	// timestamp, so a larger relative TTL would make every entry expire at once.
+	if config.CacheType == "memcache" && config.CacheTTL > maxMemcacheTTL {
+		return fmt.Errorf("cache_ttl must not exceed %d seconds (30 days) for memcache: %d", maxMemcacheTTL, config.CacheTTL)
 	}
 
 	validDiscoveryTypes := map[string]bool{
