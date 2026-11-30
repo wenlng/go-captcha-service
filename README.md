@@ -238,7 +238,7 @@ PM2 is a Node.js process manager that can manage Go services, providing process 
     EXPOSE 8080 50051
     
     HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["/app/go-captcha-service", "--health-check"] || exit 1
+    CMD ["/app/go-captcha-service", "--health-check=true"]
     
     CMD ["/app/go-captcha-service"]
    ```
@@ -689,7 +689,7 @@ Note: Startup parameters correspond to fields in `config.json`. It is recommende
 * `rate-limit-qps`: Sets the rate limit QPS.
 * `rate-limit-burst`: Sets the rate limit burst capacity.
 * `api-keys`: Sets the API keys, comma-separated.
-* `log-level`: Sets the log level, supports `error`, `debug`, `warn`, `info`.
+* `log-level`: Sets the log level, supports `error`, `debug`, `warn`, `info`, `none`. Overrides `log_level` from `config.json` at startup.
 * `health-check`: Runs a health check and exits, default `false`.
 * `enable-cors`: Enables Cross-Origin Resource Sharing, default `false`.
 
@@ -862,7 +862,7 @@ The service uses two configuration files: `config.json` for service runtime para
 - `bind_captcha_to_client_ip` (boolean): When `true`, `check-data` accepts an answer only from the client IP that requested the captcha with `get-data`, so solvers cannot submit answers for a challenge fetched elsewhere. It does not stop a client from relaying the image to solvers and submitting the answer itself, and `check-status` is not bound, so a solved key can still be redeemed by another machine. Default `false`. Requires that `get-data` and `check-data` reach the service from the same client over the same transport (both HTTP from the browser, or both gRPC from your backend); for gRPC the direct peer address is used and `trusted_proxies` / `X-Forwarded-For` are ignored. Set `trusted_proxies` when the HTTP service runs behind a reverse proxy. Clients whose IP changes between the two calls (e.g. mobile networks) will have to retry. Captchas issued while the option was on stay bound until they expire. The manage `get-status-info` response includes the bound IP as `client`.
 - `enable_cors` (boolean): Enables CORS, default `true`.
 - `cors_allowed_origins` (string array): When set, only these origins may call the API cross-origin, and they are allowed credentials, e.g. `["https://www.example.com"]`. Matching is exact on scheme, host and port (omit default ports such as `:443`); `null` is never allowed. When empty or `["*"]` (default), any origin is allowed with `Access-Control-Allow-Origin: *` and credentials are not allowed.
-- `log_level` (string): Log level (`debug`, `info`, `warn`, `error`), default `info`.
+- `log_level` (string): Log level (`debug`, `info`, `warn`, `error`, `none`), default `info`.
 - `api_keys` (string array): API authentication keys.
 - `auth_apis` (string array): Additional APIs that require an API key. The default APIs listed below (`/rate-limit`, every `/api/v1/manage/*` endpoint and the gRPC `GetStatusInfo`/`DelStatusInfo` methods) always require an API key, even if they are not listed here, so they cannot be used until `api_keys` is set. This list can only add APIs to the protected set, it cannot remove a default one:
     - default: ["/rate-limit",

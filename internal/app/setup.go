@@ -17,6 +17,7 @@ import (
 	"github.com/wenlng/go-service-link/foundation/common"
 	"github.com/wenlng/go-service-link/servicediscovery"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // setupServiceDiscovery ..
@@ -286,31 +287,44 @@ func setupDynamicConfig(appDynaCfg *config.DynamicConfig, captDynaCfg *config2.D
 	return manager, nil
 }
 
-// setupLoggerLevel setting the log Level
-func setupLoggerLevel(logger *zap.Logger, level string) {
-	switch level {
+// setupLoggerLevel sets the minimum level of the logger built with
+// newLogger. Unknown values leave the level unchanged; "none" disables logging.
+func setupLoggerLevel(level zap.AtomicLevel, value string) {
+	switch value {
 	case "error":
-		logger.WithOptions(zap.IncreaseLevel(zap.ErrorLevel))
-		break
+		level.SetLevel(zap.ErrorLevel)
 	case "debug":
-		logger.WithOptions(zap.IncreaseLevel(zap.DebugLevel))
-		break
+		level.SetLevel(zap.DebugLevel)
 	case "warn":
-		logger.WithOptions(zap.IncreaseLevel(zap.WarnLevel))
-		break
+		level.SetLevel(zap.WarnLevel)
 	case "info":
-		logger.WithOptions(zap.IncreaseLevel(zap.InfoLevel))
-		break
+		level.SetLevel(zap.InfoLevel)
+	case "none":
+		level.SetLevel(zapcore.FatalLevel + 1)
 	}
+}
+
+// newLogger builds the production logger with a level that can be changed
+// at runtime (log_level is hot-reloadable).
+func newLogger() (*zap.Logger, zap.AtomicLevel, error) {
+	level := zap.NewAtomicLevelAt(zap.InfoLevel)
+	cfg := zap.NewProductionConfig()
+	cfg.Level = level
+	logger, err := cfg.Build()
+	return logger, level, err
 }
 
 // setupHealthCheck performs a health check on HTTP and gRPC servers
 func setupHealthCheck(httpAddr, grpcAddr string) error {
-	resp, err := http.Get("http://" + httpAddr + "/status/health")
-	if err != nil || resp.StatusCode != http.StatusNotFound {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + httpAddr + "/status/health")
+	if err != nil {
 		return fmt.Errorf("HTTP health check failed: %v", err)
 	}
 	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP health check failed: status %d", resp.StatusCode)
+	}
 
 	conn, err := net.DialTimeout("tcp", grpcAddr, 1*time.Second)
 	if err != nil {

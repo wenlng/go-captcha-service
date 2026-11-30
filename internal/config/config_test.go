@@ -226,3 +226,10 @@ func TestValidatePerIPRateLimit(t *testing.T) {
 	cfg.TrustedProxies = []string{"proxy.local"}
 	assert.Error(t, Validate(cfg))
 }
+
+func TestMergeWithFlagsLogLevel(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.LogLevel = "info"
+	assert.Equal(t, "debug", MergeWithFlags(cfg, map[string]interface{}{"log-level": "debug"}).LogLevel)
+	assert.Equal(t, "info", MergeWithFlags(cfg, map[string]interface{}{"log-level": ""}).LogLevel)
+}

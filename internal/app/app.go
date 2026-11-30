@@ -201,11 +201,11 @@ func NewApp() (*App, error) {
 	}
 
 	// Initialize logger
-	logger, err := zap.NewProduction()
+	logger, loggerLevel, err := newLogger()
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize logger: %v", err)
 	}
-	setupLoggerLevel(logger, *logLevel)
+	setupLoggerLevel(loggerLevel, *logLevel)
 
 	// Load configuration
 	dc, err := config.NewDynamicConfig(*configFile, true)
@@ -219,7 +219,7 @@ func NewApp() (*App, error) {
 	}
 	// Register hot update callback
 	dc.RegisterHotCallback("UPDATE_LOG_LEVEL", func(dnCfg *config.DynamicConfig, hotType config.HotCallbackType) {
-		setupLoggerLevel(logger, dnCfg.Get().LogLevel)
+		setupLoggerLevel(loggerLevel, dnCfg.Get().LogLevel)
 	})
 
 	// Load configuration
@@ -286,10 +286,15 @@ func NewApp() (*App, error) {
 		"enable-cors":      *enableCorsFlag,
 		"api-keys":         *apiKeys,
 		"auth-apis":        *authApis,
+		"log-level":        *logLevel,
 	})
 	if err = dc.Update(cfg); err != nil {
 		logger.Fatal("[App] Configuration validation failed", zap.Error(err))
 	}
+	// Apply the effective log level: --log-level / LOG_LEVEL if set, otherwise
+	// log_level from config.json. A later hot reload of config.json applies
+	// the file's log_level, like other hot-reloadable settings.
+	setupLoggerLevel(loggerLevel, cfg.LogLevel)
 
 	// Initialize rate limiter
 	limiter := middleware.NewDynamicLimiter(cfg.RateLimitQPS, cfg.RateLimitBurst)
