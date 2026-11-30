@@ -7,7 +7,6 @@
 package middleware
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -102,7 +101,7 @@ func APIKeyMiddleware(dc *config.DynamicConfig, logger *zap.Logger) HTTPMiddlewa
 func RateLimitMiddleware(limiter *DynamicLimiter, logger *zap.Logger) HTTPMiddleware {
 	return func(next HandlerFunc) HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if err := limiter.Wait(r.Context()); err != nil {
+			if !limiter.Allow() {
 				logger.Warn("[HttpMiddleware] Rate limit exceeded", zap.String("client", r.RemoteAddr))
 				WriteError(w, http.StatusTooManyRequests, "rate limit exceeded")
 				return
@@ -229,11 +228,11 @@ func NewDynamicLimiter(qps, burst int) *DynamicLimiter {
 	}
 }
 
-// Wait checks the rate limit
-func (d *DynamicLimiter) Wait(ctx context.Context) error {
+// Allow reports whether a request may proceed now, without waiting.
+func (d *DynamicLimiter) Allow() bool {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.limiter.Wait(ctx)
+	return d.limiter.Allow()
 }
 
 // Update updates rate limit parameters
@@ -257,6 +256,7 @@ func RateLimitHandler(limiter *DynamicLimiter, logger *zap.Logger) HandlerFunc {
 			QPS   int `json:"qps"`
 			Burst int `json:"burst"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 		if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
 			logger.Warn("[HttpMiddleware] Invalid rate limit params", zap.Error(err))
 			WriteError(w, http.StatusBadRequest, "invalid parameters")

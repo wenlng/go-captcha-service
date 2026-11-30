@@ -24,6 +24,13 @@ import (
 
 const maxUploadSize = int64(10 << 20) // 10MB
 
+// Request body limits for JSON endpoints. Bodies are decoded in memory, so
+// without a limit a single large request could exhaust memory.
+const (
+	maxCheckDataBodySize = int64(64 << 10) // 64KB: answer coordinates
+	maxHotConfigBodySize = int64(1 << 20)  // 1MB: full gocaptcha.json
+)
+
 // HTTPHandlers manages HTTP request handlers
 type HTTPHandlers struct {
 	svcCtx     *common.SvcContext
@@ -140,6 +147,7 @@ func (h *HTTPHandlers) CheckDataHandler(w http.ResponseWriter, r *http.Request) 
 		CaptchaKey string `json:"captchaKey"`
 		Value      string `json:"value"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxCheckDataBodySize)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		middleware.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -435,6 +443,7 @@ func (h *HTTPHandlers) UpdateHotGoCaptchaConfigHandler(w http.ResponseWriter, r 
 	}
 
 	var conf config2.CaptchaConfig
+	r.Body = http.MaxBytesReader(w, r.Body, maxHotConfigBodySize)
 	if err := json.NewDecoder(r.Body).Decode(&conf); err != nil {
 		middleware.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return

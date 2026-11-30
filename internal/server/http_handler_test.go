@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -101,5 +102,33 @@ func TestCheckStatusRedeemsOnce(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, want, resp.Data)
 		}
+	})
+}
+
+func TestJSONBodySizeLimits(t *testing.T) {
+	handlers := NewHTTPHandlers(newTestSvcCtx(t))
+
+	t.Run("CheckDataTooLarge", func(t *testing.T) {
+		body := `{"id":"slide-default","captchaKey":"k","value":"` + strings.Repeat("1", 100<<10) + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/public/check-data", strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		handlers.CheckDataHandler(rr, req)
+		assert.Equal(t, http.StatusBadRequest, rr.Code)
+	})
+
+	t.Run("CheckDataNormal", func(t *testing.T) {
+		body := `{"id":"slide-default","captchaKey":"missing","value":"10,20"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/public/check-data", strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		handlers.CheckDataHandler(rr, req)
+		assert.Equal(t, http.StatusOK, rr.Code)
+	})
+
+	t.Run("HotConfigTooLarge", func(t *testing.T) {
+		body := `{"resources":{"version":"` + strings.Repeat("v", 2<<20) + `"}}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/manage/update-hot-config", strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		handlers.UpdateHotGoCaptchaConfigHandler(rr, req)
+		assert.Equal(t, http.StatusBadRequest, rr.Code)
 	})
 }
