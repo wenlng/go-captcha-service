@@ -466,6 +466,8 @@ docker-compose up -d
   curl -H "X-API-Key:my-secret-key-123" http://127.0.0.1:8080/api/v1/manage/get-status-info?captchaKey=xxxx-xxxx
   ```
 
+  > Returns the captcha `type` and `status`. The stored answer is not included (`data` is always `{}`).
+
 * Upload Resources
   ```shell
   curl -X POST -H "X-API-Key:my-secret-key-123" -F "dirname=imagesdir" -F "files=@/path/to/file1.jpg" -F "files=@/path/to/file2.jpg" http://127.0.0.1:8080/api/v1/manage/upload-resource

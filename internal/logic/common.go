@@ -159,7 +159,8 @@ func (cl *CommonLogic) CheckStatus(ctx context.Context, key string) (ret bool, e
 	return captData.Status == captStatusVerified, nil
 }
 
-// GetStatusInfo .
+// GetStatusInfo returns the type and verification status of a captcha.
+// Data is always empty: the stored answer never leaves the service.
 func (cl *CommonLogic) GetStatusInfo(ctx context.Context, key string) (data *cache.CaptCacheData, err error) {
 	if key == "" {
 		return nil, fmt.Errorf("invalid key")
@@ -182,6 +183,7 @@ func (cl *CommonLogic) GetStatusInfo(ctx context.Context, key string) (data *cac
 		return nil, fmt.Errorf("failed to json unmarshal: %v", err)
 	}
 
+	captData.Data = struct{}{}
 	return captData, nil
 }
 
