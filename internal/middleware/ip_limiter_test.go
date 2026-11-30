@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -9,6 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 
 	"github.com/wenlng/go-captcha-service/internal/config"
 )
@@ -150,15 +156,50 @@ func TestIPRateLimiterAtCapacity(t *testing.T) {
 	l.maxSize = 2
 
 	assert.True(t, l.Allow("1.1.1.1", 1, 1))
+	now = now.Add(time.Millisecond)
 	assert.True(t, l.Allow("2.2.2.2", 1, 1))
-	// Table is full: untracked clients fall back to the global limiter only.
-	assert.True(t, l.Allow("3.3.3.3", 1, 1))
-	assert.True(t, l.Allow("3.3.3.3", 1, 1))
-	// Tracked clients are still limited.
-	assert.False(t, l.Allow("1.1.1.1", 1, 1))
 
-	// Once entries are idle, a later sweep makes room again.
-	now = now.Add(10 * time.Second)
+	// Table is full and nothing is idle: a new client evicts the least
+	// recently seen bucket and starts with an empty bucket.
+	now = now.Add(time.Millisecond)
+	assert.False(t, l.Allow("3.3.3.3", 1, 1))
+	assert.Len(t, l.entries, 2)
+	_, oldestKept := l.entries["1.1.1.1"]
+	assert.False(t, oldestKept, "least recently seen bucket is evicted")
+
+	// Tracked clients are still limited.
+	assert.False(t, l.Allow("2.2.2.2", 1, 1))
+
+	// The new client gets tokens at the normal rate.
+	now = now.Add(time.Second)
 	assert.True(t, l.Allow("3.3.3.3", 1, 1))
 	assert.False(t, l.Allow("3.3.3.3", 1, 1))
+}
+
+func TestPerIPRateLimitUnaryInterceptor(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PerIPRateLimitQPS = 0 // HTTP limit off: gRPC has its own settings
+	cfg.GRPCPerIPRateLimitQPS = 1
+	cfg.GRPCPerIPRateLimitBurst = 1
+	dc := &config.DynamicConfig{Config: cfg}
+	interceptor := PerIPRateLimitUnaryInterceptor(dc, NewIPRateLimiter(), zap.NewNop())
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) { return "ok", nil }
+	info := &grpc.UnaryServerInfo{FullMethod: "/gocaptcha.GoCaptchaService/GetData"}
+
+	call := func(addr string) error {
+		ctx := peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{IP: net.ParseIP(addr), Port: 1234}})
+		_, err := interceptor(ctx, nil, info, handler)
+		return err
+	}
+
+	require.NoError(t, call("203.0.113.1"))
+	err := call("203.0.113.1")
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
+	require.NoError(t, call("203.0.113.2"))
+
+	// Disabled when qps is 0.
+	dc.Config.GRPCPerIPRateLimitQPS = 0
+	for i := 0; i < 5; i++ {
+		require.NoError(t, call("203.0.113.1"))
+	}
 }

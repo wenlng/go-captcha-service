@@ -677,6 +677,8 @@ The service uses two configuration files: `config.json` for service runtime para
    "rate_limit_burst": 1000,
    "per_ip_rate_limit_qps": 0,
    "per_ip_rate_limit_burst": 0,
+   "grpc_per_ip_rate_limit_qps": 0,
+   "grpc_per_ip_rate_limit_burst": 0,
    "trusted_proxies": [],
    "enable_cors": true,
    "cors_allowed_origins": [],
@@ -743,9 +745,10 @@ The service uses two configuration files: `config.json` for service runtime para
 
 - `rate_limit_qps` (integer): API requests per second limit, default `1000`.
 - `rate_limit_burst` (integer): API burst capacity limit, default `1000`.
-- `per_ip_rate_limit_qps` (number): Maximum HTTP requests per second from one client IP; requests over the limit get `429`. `0` (default) disables the per-IP limit. `/status/health` is exempt. IPv6 clients share one limit per /64. Up to 100,000 active clients are tracked; beyond that, new clients are only subject to the global limit. Recommended for public deployments, e.g. `5`.
+- `per_ip_rate_limit_qps` (number): Maximum HTTP requests per second from one client IP; requests over the limit get `429`. `0` (default) disables the per-IP limit. `/status/health` is exempt. IPv6 clients share one limit per /64. Up to 100,000 clients are tracked; when the table is full, the least recently seen ones are evicted and newly tracked clients start with an empty bucket, so their first request may be rejected for about `1/qps` seconds. Total throughput across many addresses is bounded by the number of tracked addresses × `qps` and by the global limit. Recommended for public deployments, e.g. `5`.
 - `per_ip_rate_limit_burst` (integer): Burst size for the per-IP limit; required when `per_ip_rate_limit_qps` is set, e.g. `20`.
-- `trusted_proxies` (string array): IPs or CIDRs of your reverse proxies / load balancers, e.g. `["10.0.0.0/8"]`. Only requests from these addresses have their `X-Forwarded-For` header used to find the client IP (rightmost address that is not a trusted proxy). Leave it empty when clients connect directly. If the service runs behind a proxy and this is not set, all clients share the proxy's IP and therefore one per-IP bucket.
+- `grpc_per_ip_rate_limit_qps` / `grpc_per_ip_rate_limit_burst` (number / integer): The same limit for gRPC calls, keyed by the direct peer address (`trusted_proxies` and `X-Forwarded-For` are not used), with its own buckets; over-limit calls fail with `ResourceExhausted`. `0` (default) disables it. gRPC callers are usually your own backends or a proxy, so one IP may carry all of your users: size the limit accordingly or leave it off.
+- `trusted_proxies` (string array): IPs or CIDRs of your reverse proxies / load balancers, e.g. `["10.0.0.0/8"]`. Only requests from these addresses have their `X-Forwarded-For` header used to find the client IP (rightmost address that is not a trusted proxy). Every listed proxy must append the address it received the request from to `X-Forwarded-For` (most do by default); a proxy that passes the header through unchanged lets clients choose their own IP. Leave it empty when clients connect directly. If the service runs behind a proxy and this is not set, all clients share the proxy's IP and therefore one per-IP bucket.
 - `enable_cors` (boolean): Enables CORS, default `true`.
 - `cors_allowed_origins` (string array): When set, only these origins may call the API cross-origin, and they are allowed credentials, e.g. `["https://www.example.com"]`. Matching is exact on scheme, host and port (omit default ports such as `:443`); `null` is never allowed. When empty or `["*"]` (default), any origin is allowed with `Access-Control-Allow-Origin: *` and credentials are not allowed.
 - `log_level` (string): Log level (`debug`, `info`, `warn`, `error`), default `info`.
@@ -1142,6 +1145,8 @@ Hot-reloadable fields in `config.json` include:
 * `cors_allowed_origins`
 * `per_ip_rate_limit_qps`
 * `per_ip_rate_limit_burst`
+* `grpc_per_ip_rate_limit_qps`
+* `grpc_per_ip_rate_limit_burst`
 * `trusted_proxies`
 
 ### Testing

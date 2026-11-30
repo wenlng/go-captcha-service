@@ -47,6 +47,11 @@ type Config struct {
 	// PerIPRateLimitQPS limits HTTP requests per client IP (0 disables it).
 	PerIPRateLimitQPS   float64 `json:"per_ip_rate_limit_qps"`
 	PerIPRateLimitBurst int     `json:"per_ip_rate_limit_burst"`
+	// GRPCPerIPRateLimitQPS limits gRPC calls per peer IP (0 disables it).
+	// gRPC callers are usually backends, so this is separate from the HTTP
+	// limit and off by default.
+	GRPCPerIPRateLimitQPS   float64 `json:"grpc_per_ip_rate_limit_qps"`
+	GRPCPerIPRateLimitBurst int     `json:"grpc_per_ip_rate_limit_burst"`
 	// TrustedProxies lists reverse proxies (IPs or CIDRs) whose
 	// X-Forwarded-For header is used to determine the client IP.
 	TrustedProxies []string `json:"trusted_proxies"`
@@ -299,6 +304,8 @@ func (dc *DynamicConfig) HotUpdate(cfg Config) error {
 	}
 	dc.Config.PerIPRateLimitQPS = cfg.PerIPRateLimitQPS
 	dc.Config.PerIPRateLimitBurst = cfg.PerIPRateLimitBurst
+	dc.Config.GRPCPerIPRateLimitQPS = cfg.GRPCPerIPRateLimitQPS
+	dc.Config.GRPCPerIPRateLimitBurst = cfg.GRPCPerIPRateLimitBurst
 	dc.Config.TrustedProxies = cfg.TrustedProxies
 
 	return nil
@@ -427,6 +434,12 @@ func Validate(config Config) error {
 	}
 	if config.PerIPRateLimitQPS > 0 && config.PerIPRateLimitBurst <= 0 {
 		return fmt.Errorf("per_ip_rate_limit_burst must be positive when per_ip_rate_limit_qps is set: %d", config.PerIPRateLimitBurst)
+	}
+	if config.GRPCPerIPRateLimitQPS < 0 {
+		return fmt.Errorf("grpc_per_ip_rate_limit_qps must not be negative: %v", config.GRPCPerIPRateLimitQPS)
+	}
+	if config.GRPCPerIPRateLimitQPS > 0 && config.GRPCPerIPRateLimitBurst <= 0 {
+		return fmt.Errorf("grpc_per_ip_rate_limit_burst must be positive when grpc_per_ip_rate_limit_qps is set: %d", config.GRPCPerIPRateLimitBurst)
 	}
 	if err := validateTrustedProxies(config.TrustedProxies); err != nil {
 		return err

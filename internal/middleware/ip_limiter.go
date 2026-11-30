@@ -7,6 +7,7 @@
 package middleware
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"strings"
@@ -15,6 +16,10 @@ import (
 
 	"go.uber.org/zap"
 	"golang.org/x/time/rate"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 
 	"github.com/wenlng/go-captcha-service/internal/config"
 )
@@ -100,16 +105,48 @@ func (l *IPRateLimiter) Allow(ip string, qps float64, burst int) bool {
 			}
 			l.lastSweep = now
 		}
+		evicted := false
 		if len(l.entries) >= l.maxSize {
-			// Too many active clients to track: only the global limiter
-			// applies to clients that are not tracked yet.
-			return true
+			// Still full: make room by evicting one bucket instead of letting
+			// new clients through unlimited.
+			l.evictOne()
+			evicted = true
 		}
 		e = &ipLimiterEntry{limiter: rate.NewLimiter(rate.Limit(qps), burst)}
+		if evicted {
+			// While the table is overflowing, new buckets start empty so that
+			// rotating through many addresses does not earn a full burst per
+			// address; the client gets tokens at the normal rate.
+			e.limiter.AllowN(now, burst)
+		}
 		l.entries[ip] = e
 	}
 	e.lastSeen = now
 	return e.limiter.AllowN(now, 1)
+}
+
+// ipLimiterEvictionSample is how many buckets are inspected to choose one to
+// evict when the table is full (an approximation of least-recently-used).
+const ipLimiterEvictionSample = 8
+
+// evictOne removes the least recently seen bucket among a small sample of
+// entries (map iteration order is randomised). Must be called with l.mu held.
+func (l *IPRateLimiter) evictOne() {
+	var victim string
+	var oldest time.Time
+	n := 0
+	for k, e := range l.entries {
+		if n == 0 || e.lastSeen.Before(oldest) {
+			victim, oldest = k, e.lastSeen
+		}
+		n++
+		if n >= ipLimiterEvictionSample {
+			break
+		}
+	}
+	if n > 0 {
+		delete(l.entries, victim)
+	}
 }
 
 // trustedProxies returns the parsed trusted proxy list, re-parsing it only
@@ -157,5 +194,35 @@ func PerIPRateLimitMiddleware(dc *config.DynamicConfig, limiter *IPRateLimiter, 
 			}
 			next(w, r)
 		}
+	}
+}
+
+// PerIPRateLimitUnaryInterceptor applies grpc_per_ip_rate_limit_qps /
+// grpc_per_ip_rate_limit_burst to gRPC calls, keyed by the peer address
+// (X-Forwarded-For and trusted_proxies are not used for gRPC). Over-limit
+// calls fail with codes.ResourceExhausted. It is disabled while
+// grpc_per_ip_rate_limit_qps is 0. Use a limiter separate from the HTTP one.
+func PerIPRateLimitUnaryInterceptor(dc *config.DynamicConfig, limiter *IPRateLimiter, logger *zap.Logger) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+		cfg := dc.Get()
+		if cfg.GRPCPerIPRateLimitQPS <= 0 {
+			return handler(ctx, req)
+		}
+		ip := "unknown"
+		if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+			host, _, err := net.SplitHostPort(p.Addr.String())
+			if err != nil {
+				host = p.Addr.String()
+			}
+			if parsed := net.ParseIP(host); parsed != nil {
+				host = parsed.String()
+			}
+			ip = host
+		}
+		if !limiter.Allow(RateLimitKey(ip), cfg.GRPCPerIPRateLimitQPS, cfg.GRPCPerIPRateLimitBurst) {
+			logger.Warn("[GrpcMiddleware] Per-IP rate limit exceeded", zap.String("client", ip), zap.String("method", info.FullMethod))
+			return nil, status.Error(codes.ResourceExhausted, "rate limit exceeded")
+		}
+		return handler(ctx, req)
 	}
 }

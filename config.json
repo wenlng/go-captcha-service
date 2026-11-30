@@ -49,6 +49,8 @@
   "rate_limit_burst": 1000,
   "per_ip_rate_limit_qps": 0,
   "per_ip_rate_limit_burst": 0,
+  "grpc_per_ip_rate_limit_qps": 0,
+  "grpc_per_ip_rate_limit_burst": 0,
   "trusted_proxies": [],
   "enable_cors": true,
   "cors_allowed_origins": [],
