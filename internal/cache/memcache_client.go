@@ -9,6 +9,7 @@ package cache
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/memcachier/mc/v3"
@@ -19,6 +20,8 @@ type MemcacheClient struct {
 	client *mc.Client
 	prefix string
 	ttl    time.Duration
+
+	closeOnce sync.Once
 }
 
 // NewMemcacheClient ..
@@ -71,6 +74,54 @@ func (c *MemcacheClient) GetCache(ctx context.Context, key string) (string, erro
 	}
 }
 
+// GetDelCache atomically retrieves and removes a value from Memcached.
+// The delete is conditioned on the CAS token returned by the read, so only
+// the caller whose delete succeeds receives the value.
+func (c *MemcacheClient) GetDelCache(ctx context.Context, key string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	key = c.prefix + key
+	type result struct {
+		item string
+		err  error
+	}
+	resultChan := make(chan result, 1)
+
+	go func() {
+		item, _, cas, err := c.client.Get(key)
+		if err == mc.ErrNotFound {
+			resultChan <- result{}
+			return
+		}
+		if err != nil {
+			resultChan <- result{err: err}
+			return
+		}
+		err = c.client.DelCAS(key, cas)
+		if err == mc.ErrNotFound || err == mc.ErrKeyExists {
+			// Another caller consumed or replaced the value first.
+			resultChan <- result{}
+			return
+		}
+		if err != nil {
+			resultChan <- result{err: err}
+			return
+		}
+		resultChan <- result{item: item}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return "", fmt.Errorf("memcache getdel timeout: %v", ctx.Err())
+	case r := <-resultChan:
+		if r.err != nil {
+			return "", fmt.Errorf("memcache getdel error: %v", r.err)
+		}
+		return r.item, nil
+	}
+}
+
 // SetCache stores a value in Memcached
 func (c *MemcacheClient) SetCache(ctx context.Context, key, value string) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -119,7 +170,14 @@ func (c *MemcacheClient) DeleteCache(ctx context.Context, key string) error {
 	}
 }
 
-// Close ..
+// Close releases the client's server connections. It waits for in-flight
+// requests to return their connections to the pool (bounded by the library's
+// connection timeout) and is safe to call more than once.
 func (c *MemcacheClient) Close() error {
+	c.closeOnce.Do(func() {
+		if c.client != nil {
+			c.client.Quit()
+		}
+	})
 	return nil
 }

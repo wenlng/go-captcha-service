@@ -46,6 +46,8 @@ type App struct {
 	grpcServer     *grpc.Server
 	cacheBreaker   *gobreaker.CircuitBreaker
 	limiter        *middleware.DynamicLimiter
+	ipLimiter      *middleware.IPRateLimiter
+	grpcIPLimiter  *middleware.IPRateLimiter
 	captcha        *gocaptcha.GoCaptcha
 }
 
@@ -199,11 +201,11 @@ func NewApp() (*App, error) {
 	}
 
 	// Initialize logger
-	logger, err := zap.NewProduction()
+	logger, loggerLevel, err := newLogger()
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize logger: %v", err)
 	}
-	setupLoggerLevel(logger, *logLevel)
+	setupLoggerLevel(loggerLevel, *logLevel)
 
 	// Load configuration
 	dc, err := config.NewDynamicConfig(*configFile, true)
@@ -217,7 +219,7 @@ func NewApp() (*App, error) {
 	}
 	// Register hot update callback
 	dc.RegisterHotCallback("UPDATE_LOG_LEVEL", func(dnCfg *config.DynamicConfig, hotType config.HotCallbackType) {
-		setupLoggerLevel(logger, dnCfg.Get().LogLevel)
+		setupLoggerLevel(loggerLevel, dnCfg.Get().LogLevel)
 	})
 
 	// Load configuration
@@ -284,10 +286,15 @@ func NewApp() (*App, error) {
 		"enable-cors":      *enableCorsFlag,
 		"api-keys":         *apiKeys,
 		"auth-apis":        *authApis,
+		"log-level":        *logLevel,
 	})
 	if err = dc.Update(cfg); err != nil {
 		logger.Fatal("[App] Configuration validation failed", zap.Error(err))
 	}
+	// Apply the effective log level: --log-level / LOG_LEVEL if set, otherwise
+	// log_level from config.json. A later hot reload of config.json applies
+	// the file's log_level, like other hot-reloadable settings.
+	setupLoggerLevel(loggerLevel, cfg.LogLevel)
 
 	// Initialize rate limiter
 	limiter := middleware.NewDynamicLimiter(cfg.RateLimitQPS, cfg.RateLimitBurst)
@@ -338,7 +345,7 @@ func NewApp() (*App, error) {
 		logger.Fatal("[App] Failed to setup gocaptcha: ", zap.Error(err))
 	}
 	dgc.RegisterHotCallback("GENERATE_CAPTCHA", func(captchaConfig *config2.DynamicCaptchaConfig, callbackType config2.HotCallbackType) {
-		err = captcha.HotSetup(captchaConfig)
+		err := captcha.HotSetup(captchaConfig)
 		if err != nil {
 			logger.Error("[App] Failed to hot update gocaptcha, without any change: ", zap.Error(err))
 		}
@@ -372,6 +379,8 @@ func NewApp() (*App, error) {
 		configManager:  configManager,
 		cacheBreaker:   cacheBreaker,
 		limiter:        limiter,
+		ipLimiter:      middleware.NewIPRateLimiter(),
+		grpcIPLimiter:  middleware.NewIPRateLimiter(),
 		captcha:        captcha,
 	}, nil
 }
@@ -439,6 +448,8 @@ func (a *App) startHTTPServer(svcCtx *common.SvcContext, cfg *config.Config) err
 
 	middlewares = append(middlewares,
 		middleware.CORSMiddleware(a.dynamicCfg, a.logger),
+		// Per-IP limit runs before API-key checks so that key guessing is throttled too.
+		middleware.PerIPRateLimitMiddleware(a.dynamicCfg, a.ipLimiter, a.logger),
 		middleware.APIKeyMiddleware(a.dynamicCfg, a.logger),
 		middleware.LoggingMiddleware(a.logger),
 		middleware.RateLimitMiddleware(a.limiter, a.logger),
@@ -499,7 +510,11 @@ func (a *App) startGRPCServer(svcCtx *common.SvcContext, cfg *config.Config) err
 
 	interceptor := middleware.UnaryServerInterceptor(a.dynamicCfg, a.logger, a.cacheBreaker)
 	a.grpcServer = grpc.NewServer(
-		grpc.UnaryInterceptor(interceptor),
+		// Per-IP limit first, so that API-key guessing is throttled too.
+		grpc.ChainUnaryInterceptor(
+			middleware.PerIPRateLimitUnaryInterceptor(a.dynamicCfg, a.grpcIPLimiter, a.logger),
+			interceptor,
+		),
 		grpc.MaxRecvMsgSize(4*1024*1024),
 		grpc.MaxSendMsgSize(4*1024*1024),
 		grpc.MaxConcurrentStreams(1000),

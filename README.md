@@ -238,7 +238,7 @@ PM2 is a Node.js process manager that can manage Go services, providing process 
     EXPOSE 8080 50051
     
     HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["/app/go-captcha-service", "--health-check"] || exit 1
+    CMD ["/app/go-captcha-service", "--health-check=true"]
     
     CMD ["/app/go-captcha-service"]
    ```
@@ -368,8 +368,8 @@ services:
   captcha-service-1:
     image: wenlng/go-captcha-service:${VERSION_NUM}  # example: wenlng/go-captcha-service:v1.0.5
     ports:
-      - "8080:8080"
-      - "50051:50051"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:50051:50051"
     volumes:
       - ./config.json:/app/config.json
       - ./gocaptcha.json:/app/gocaptcha.json
@@ -394,8 +394,8 @@ services:
   captcha-service-2:
     image: wenlng/go-captcha-service:${VERSION_NUM}
     ports:
-      - "8081:8080"
-      - "50052:50051"
+      - "127.0.0.1:8081:8080"
+      - "127.0.0.1:50052:50051"
     volumes:
       - ./config.json:/app/config.json
       - ./gocaptcha.json:/app/gocaptcha.json
@@ -420,7 +420,7 @@ services:
   etcd:
     image: bitnami/etcd:latest
     ports:
-      - "2379:2379"
+      - "127.0.0.1:2379:2379"
     environment:
       - ALLOW_NONE_AUTHENTICATION=yes
     privileged: true
@@ -429,7 +429,7 @@ services:
   redis:
     image: redis:latest
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     restart: unless-stopped
 ```
 
@@ -438,6 +438,8 @@ Run:
 ```bash
 docker-compose up -d
 ```
+
+> **Security note:** Redis and Etcd in this example run without authentication. Anyone who can reach them can read or forge captcha state, so the example binds every published port to `127.0.0.1`. Do not publish the store ports on public interfaces, and enable authentication in production.
 
 <br/>
 <br/>
@@ -459,15 +461,20 @@ docker-compose up -d
   curl http://127.0.0.1:8080/api/v1/public/check-status?captchaKey=xxxx-xxxx
   ```
 
+  > A captcha key is single-use. `check-data` evaluates only the first answer submitted for a key, and `check-status` returns `ok` only once for a solved key. Only your backend should call `check-status`, exactly once, at the moment it accepts the protected action: a call after the captcha is solved redeems the key, whoever makes it. A call before the captcha is solved returns `failure` without consuming the key.
+
 * Get Status Info
   ```shell
   curl -H "X-API-Key:my-secret-key-123" http://127.0.0.1:8080/api/v1/manage/get-status-info?captchaKey=xxxx-xxxx
   ```
 
+  > Returns the captcha `type` and `status`. The stored answer is not included (`data` is always `{}`).
+
 * Upload Resources
   ```shell
   curl -X POST -H "X-API-Key:my-secret-key-123" -F "dirname=imagesdir" -F "files=@/path/to/file1.jpg" -F "files=@/path/to/file2.jpg" http://127.0.0.1:8080/api/v1/manage/upload-resource
   ```
+  Only PNG/JPEG images (`.png`, `.jpg`, `.jpeg`, at most 4096x4096 pixels) and TrueType fonts (`.ttf`, or `.otf` with TrueType outlines; CFF-based OpenType is not supported) are accepted; the file content must match its extension. Existing files are never overwritten.
 
 * Delete Resources
   ```shell
@@ -520,6 +527,114 @@ server {
         deny all; # Deny all requests, return 403
     }
 }
+```
+
+### Recommended setup: browser fetches, backend verifies
+
+When the captcha protects a form handled by your own backend (login, sign-up), let the browser only fetch captchas and let the backend verify the answer. This way, nobody on the internet can submit answers to the service directly. This setup replaces the `/api/v1/public` location of the example above: remove that location, otherwise `check-data` and `check-status` stay public.
+
+In the examples, `/captcha/` is the public Nginx prefix and `go-captcha-service:8080` the service's internal address.
+
+```text
+Browser ──GET /captcha/get-data──▶ Nginx ──▶ go-captcha-service   (public, rate limited)
+Browser ──POST form + captchaKey + answer──▶ your backend
+Your backend ──POST check-data + X-API-Key──▶ go-captcha-service  (internal network only)
+```
+
+| Endpoint | Called by | Exposed through Nginx |
+|---|---|---|
+| `GET /api/v1/public/get-data` | browser | yes, as `/captcha/get-data` |
+| `POST /api/v1/public/check-data` | your backend | no |
+| `GET /api/v1/public/check-status` | your backend (only if you use it) | no |
+| `/api/v1/manage/*`, `/rate-limit`, `/status/health` | operators, health checks | no |
+
+Nginx (only `get-data` is public; everything else under the prefix returns 404):
+
+```nginx
+# http { } level
+limit_req_zone $binary_remote_addr zone=captcha_get_data:10m rate=5r/s;
+
+# server { } of the public site
+location = /captcha/get-data {
+    limit_except GET { deny all; }   # GET (and HEAD) only
+    limit_req zone=captcha_get_data burst=20 nodelay;
+    limit_req_status 429;
+
+    # The query string (?id=...) is passed through.
+    proxy_pass http://go-captcha-service:8080/api/v1/public/get-data;
+    proxy_set_header Host $host;
+    # Append the client address (used by trusted_proxies, see below).
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+
+location ^~ /captcha/ {
+    return 404;
+}
+```
+
+Backend:
+- Call the service directly on the internal network (e.g. `http://go-captcha-service:8080`), not through the public Nginx prefix.
+- Send `X-API-Key` on every call to `check-data` / `check-status`.
+- Use a fixed captcha `id` on the server side (e.g. `slide-default`). Never forward an `id` taken from the request: the client must not choose which captcha type the answer is checked against.
+- Require the captcha on every request of the protected form, and verify it before any other work (e.g. before looking up the user).
+- Treat only HTTP 200 with `data == "ok"` as success. Anything else (`"failure"`, another status code, a timeout, a network error) is a failure.
+- Accept a captcha key only once. Remember used keys for at least `cache_ttl`. Older versions of the service keep a solved key valid until `cache_ttl` expires, and the same key with the same answer returns `ok` again; with them, also call `DELETE /api/v1/manage/del-status-info?captchaKey=...` (with `X-API-Key`) right after `ok`.
+- If the backend cannot reach the service directly, expose `check-data` through Nginx only to the backend's addresses (`allow <backend subnet>; deny all;`).
+
+Frontend:
+- Fetch the captcha from the public `get-data` location and render it.
+- Send `captchaKey` and the answer to your backend together with the form. Do not call `check-data` or `check-status` from the browser.
+- On a failed check, fetch a new captcha: a key cannot be retried.
+
+Service (`config.json`):
+
+```json
+"cache_ttl": 120,
+"api_keys": ["<long random secret>"],
+"auth_apis": [
+  "/rate-limit",
+  "/api/v1/public/check-data",
+  "/api/v1/public/check-status",
+  "/api/v1/manage/get-status-info",
+  "/api/v1/manage/del-status-info",
+  "/api/v1/manage/upload-resource",
+  "/api/v1/manage/delete-resource",
+  "/api/v1/manage/get-resource-list",
+  "/api/v1/manage/get-config",
+  "/api/v1/manage/update-hot-config",
+  "/gocaptcha.GoCaptchaService/CheckData",
+  "/gocaptcha.GoCaptchaService/CheckStatus",
+  "/gocaptcha.GoCaptchaService/GetStatusInfo",
+  "/gocaptcha.GoCaptchaService/DelStatusInfo"
+],
+"trusted_proxies": ["<Nginx address or subnet>"],
+"per_ip_rate_limit_qps": 0,
+"bind_captcha_to_client_ip": false
+```
+
+- Keep the full `auth_apis` list. In some versions a non-empty list replaces the defaults, so listing only the new entries would leave the manage endpoints without authentication.
+- Rate-limit `get-data` in Nginx as above and leave the service's `per_ip_rate_limit_qps` at `0` in this setup. The service limit applies to every HTTP call, and all `check-data` calls come from the backend's single address, so a per-IP limit there would throttle every login together. If you enable it anyway, size it for the backend's total traffic.
+- Keep `bind_captcha_to_client_ip` off: `get-data` comes from the browser and `check-data` from the backend, so their addresses differ.
+- Do not publish the gRPC port (50051) to the internet.
+
+Rollout order:
+1. Backend: sends `X-API-Key`, uses a fixed `id`, accepts each key once, and verifies the captcha itself.
+2. Frontend: posts `captchaKey` and the answer to the backend and no longer calls `check-data` or `check-status`.
+3. Service: set `api_keys` and `auth_apis`. Enabling them before step 1 rejects every check and nobody can log in.
+4. Nginx: switch to the configuration above and remove any location that proxies all of `/api/v1/public`.
+
+Check after rollout:
+
+```bash
+# public: only get-data works
+curl -s -o /dev/null -w '%{http_code}\n' 'https://example.com/captcha/get-data?id=slide-default'   # 200
+curl -s -o /dev/null -w '%{http_code}\n' -X POST 'https://example.com/captcha/get-data'             # 403
+curl -s -o /dev/null -w '%{http_code}\n' -X POST 'https://example.com/api/v1/public/check-data'     # 403 or 404
+curl -s -o /dev/null -w '%{http_code}\n' 'https://example.com/api/v1/manage/get-config'            # 403 or 404
+# from the backend network: the service requires the key
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' \
+  -d '{"id":"slide-default","captchaKey":"x","value":"1,1"}' \
+  http://go-captcha-service:8080/api/v1/public/check-data                                       # 401
 ```
 
 <br/>
@@ -576,7 +691,7 @@ Note: Startup parameters correspond to fields in `config.json`. It is recommende
 * `rate-limit-qps`: Sets the rate limit QPS.
 * `rate-limit-burst`: Sets the rate limit burst capacity.
 * `api-keys`: Sets the API keys, comma-separated.
-* `log-level`: Sets the log level, supports `error`, `debug`, `warn`, `info`.
+* `log-level`: Sets the log level, supports `error`, `debug`, `warn`, `info`, `none`. Overrides `log_level` from `config.json` at startup.
 * `health-check`: Runs a health check and exits, default `false`.
 * `enable-cors`: Enables Cross-Origin Resource Sharing, default `false`.
 
@@ -671,7 +786,14 @@ The service uses two configuration files: `config.json` for service runtime para
   
    "rate_limit_qps": 1000,
    "rate_limit_burst": 1000,
+   "per_ip_rate_limit_qps": 0,
+   "per_ip_rate_limit_burst": 0,
+   "grpc_per_ip_rate_limit_qps": 0,
+   "grpc_per_ip_rate_limit_burst": 0,
+   "trusted_proxies": [],
+   "bind_captcha_to_client_ip": false,
    "enable_cors": true,
+   "cors_allowed_origins": [],
    "log_level": "info",
    "api_keys": ["my-secret-key-123", "another-key-456", "another-key-789"]
 }
@@ -735,11 +857,18 @@ The service uses two configuration files: `config.json` for service runtime para
 
 - `rate_limit_qps` (integer): API requests per second limit, default `1000`.
 - `rate_limit_burst` (integer): API burst capacity limit, default `1000`.
+- `per_ip_rate_limit_qps` (number): Maximum HTTP requests per second from one client IP; requests over the limit get `429`. `0` (default) disables the per-IP limit. `/status/health` is exempt. IPv6 clients share one limit per /64. Up to 100,000 clients are tracked; when the table is full, the least recently seen ones are evicted and newly tracked clients start with an empty bucket, so their first request may be rejected for about `1/qps` seconds. Total throughput across many addresses is bounded by the number of tracked addresses × `qps` and by the global limit. Recommended for public deployments, e.g. `5`.
+- `per_ip_rate_limit_burst` (integer): Burst size for the per-IP limit; required when `per_ip_rate_limit_qps` is set, e.g. `20`.
+- `grpc_per_ip_rate_limit_qps` / `grpc_per_ip_rate_limit_burst` (number / integer): The same limit for gRPC calls, keyed by the direct peer address (`trusted_proxies` and `X-Forwarded-For` are not used), with its own buckets; over-limit calls fail with `ResourceExhausted`. `0` (default) disables it. gRPC callers are usually your own backends or a proxy, so one IP may carry all of your users: size the limit accordingly or leave it off.
+- `trusted_proxies` (string array): IPs or CIDRs of your reverse proxies / load balancers, e.g. `["10.0.0.0/8"]`. Only requests from these addresses have their `X-Forwarded-For` header used to find the client IP (rightmost address that is not a trusted proxy). Every listed proxy must append the address it received the request from to `X-Forwarded-For` (most do by default); a proxy that passes the header through unchanged lets clients choose their own IP. Leave it empty when clients connect directly. If the service runs behind a proxy and this is not set, all clients share the proxy's IP and therefore one per-IP bucket.
+- `bind_captcha_to_client_ip` (boolean): When `true`, `check-data` accepts an answer only from the client IP that requested the captcha with `get-data`, so solvers cannot submit answers for a challenge fetched elsewhere. It does not stop a client from relaying the image to solvers and submitting the answer itself, and `check-status` is not bound, so a solved key can still be redeemed by another machine. Default `false`. Requires that `get-data` and `check-data` reach the service from the same client over the same transport (both HTTP from the browser, or both gRPC from your backend); for gRPC the direct peer address is used and `trusted_proxies` / `X-Forwarded-For` are ignored. Set `trusted_proxies` when the HTTP service runs behind a reverse proxy. Clients whose IP changes between the two calls (e.g. mobile networks) will have to retry. Captchas issued while the option was on stay bound until they expire. The manage `get-status-info` response includes the bound IP as `client`.
 - `enable_cors` (boolean): Enables CORS, default `true`.
-- `log_level` (string): Log level (`debug`, `info`, `warn`, `error`), default `info`.
+- `cors_allowed_origins` (string array): When set, only these origins may call the API cross-origin, and they are allowed credentials, e.g. `["https://www.example.com"]`. Matching is exact on scheme, host and port (omit default ports such as `:443`); `null` is never allowed. When empty or `["*"]` (default), any origin is allowed with `Access-Control-Allow-Origin: *` and credentials are not allowed.
+- `log_level` (string): Log level (`debug`, `info`, `warn`, `error`, `none`), default `info`.
 - `api_keys` (string array): API authentication keys.
-- `auth_apis` (string array): Auth APIs：
-    - default: ["/api/v1/manage/get-status-info",
+- `auth_apis` (string array): Additional APIs that require an API key. The default APIs listed below (`/rate-limit`, every `/api/v1/manage/*` endpoint and the gRPC `GetStatusInfo`/`DelStatusInfo` methods) always require an API key, even if they are not listed here, so they cannot be used until `api_keys` is set. This list can only add APIs to the protected set, it cannot remove a default one:
+    - default: ["/rate-limit",
+      "/api/v1/manage/get-status-info",
       "/api/v1/manage/del-status-info",
       "/api/v1/manage/upload-resource",
       "/api/v1/manage/delete-resource",
@@ -961,6 +1090,8 @@ The service uses two configuration files: `config.json` for service runtime para
 
 > resources
 
+All `file_dir` / `file_maps` paths are resolved relative to the `resources` directory and must stay inside it; images larger than 4096x4096 pixels are rejected.
+
 - `version` (string): Resource configuration version to control CAPTCHA instance recreation, default `0.0.1`.
 - `char.languages.chinese` (string array): Chinese character set for click CAPTCHA text, default empty (uses built-in resources).
 - `char.languages.english` (string array): English character set, default empty (uses built-in resources).
@@ -1126,6 +1257,13 @@ Hot-reloadable fields in `config.json` include:
 * `log_level`
 * `rate_limit_qps`
 * `rate_limit_burst`
+* `cors_allowed_origins`
+* `per_ip_rate_limit_qps`
+* `per_ip_rate_limit_burst`
+* `grpc_per_ip_rate_limit_qps`
+* `grpc_per_ip_rate_limit_burst`
+* `trusted_proxies`
+* `bind_captcha_to_client_ip`
 
 ### Testing
 

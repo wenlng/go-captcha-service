@@ -7,7 +7,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -23,6 +26,13 @@ import (
 )
 
 const maxUploadSize = int64(10 << 20) // 10MB
+
+// Request body limits for JSON endpoints. Bodies are decoded in memory, so
+// without a limit a single large request could exhaust memory.
+const (
+	maxCheckDataBodySize = int64(64 << 10) // 64KB: answer coordinates
+	maxHotConfigBodySize = int64(1 << 20)  // 1MB: full gocaptcha.json
+)
 
 // HTTPHandlers manages HTTP request handlers
 type HTTPHandlers struct {
@@ -52,6 +62,16 @@ func NewHTTPHandlers(svcCtx *common.SvcContext) *HTTPHandlers {
 	}
 }
 
+// clientContext returns the request context annotated with the client IP,
+// resolved through the configured trusted proxies.
+func (h *HTTPHandlers) clientContext(r *http.Request) context.Context {
+	trusted, err := middleware.ParseTrustedProxies(h.dynamicCfg.Get().TrustedProxies)
+	if err != nil {
+		trusted = nil
+	}
+	return common.WithClientIP(r.Context(), middleware.ClientIP(r, trusted))
+}
+
 // HealthStatusHandler .
 func (h *HTTPHandlers) HealthStatusHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -77,23 +97,24 @@ func (h *HTTPHandlers) GetDataHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx := h.clientContext(r)
 	var data *adapt.CaptData
 	var err error
 	switch h.svcCtx.Captcha.GetCaptTypeWithKey(id) {
 	case consts.GoCaptchaTypeClick:
-		data, err = h.clickCaptLogic.GetData(r.Context(), id)
+		data, err = h.clickCaptLogic.GetData(ctx, id)
 		break
 	case consts.GoCaptchaTypeClickShape:
-		data, err = h.clickCaptLogic.GetData(r.Context(), id)
+		data, err = h.clickCaptLogic.GetData(ctx, id)
 		break
 	case consts.GoCaptchaTypeSlide:
-		data, err = h.slideCaptLogic.GetData(r.Context(), id)
+		data, err = h.slideCaptLogic.GetData(ctx, id)
 		break
 	case consts.GoCaptchaTypeDrag:
-		data, err = h.slideCaptLogic.GetData(r.Context(), id)
+		data, err = h.slideCaptLogic.GetData(ctx, id)
 		break
 	case consts.GoCaptchaTypeRotate:
-		data, err = h.rotateCaptLogic.GetData(r.Context(), id)
+		data, err = h.rotateCaptLogic.GetData(ctx, id)
 		break
 	default:
 		//...
@@ -140,6 +161,7 @@ func (h *HTTPHandlers) CheckDataHandler(w http.ResponseWriter, r *http.Request) 
 		CaptchaKey string `json:"captchaKey"`
 		Value      string `json:"value"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxCheckDataBodySize)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		middleware.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -154,27 +176,28 @@ func (h *HTTPHandlers) CheckDataHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	ctx := h.clientContext(r)
 	var ok bool
 	var err error
 
 	switch h.svcCtx.Captcha.GetCaptTypeWithKey(req.Id) {
 	case consts.GoCaptchaTypeClick:
-		ok, err = h.clickCaptLogic.CheckData(r.Context(), req.CaptchaKey, req.Value)
+		ok, err = h.clickCaptLogic.CheckData(ctx, req.CaptchaKey, req.Value)
 		break
 	case consts.GoCaptchaTypeClickShape:
-		ok, err = h.clickCaptLogic.CheckData(r.Context(), req.CaptchaKey, req.Value)
+		ok, err = h.clickCaptLogic.CheckData(ctx, req.CaptchaKey, req.Value)
 		break
 	case consts.GoCaptchaTypeSlide:
-		ok, err = h.slideCaptLogic.CheckData(r.Context(), req.CaptchaKey, req.Value)
+		ok, err = h.slideCaptLogic.CheckData(ctx, req.CaptchaKey, req.Value)
 		break
 	case consts.GoCaptchaTypeDrag:
-		ok, err = h.slideCaptLogic.CheckData(r.Context(), req.CaptchaKey, req.Value)
+		ok, err = h.slideCaptLogic.CheckData(ctx, req.CaptchaKey, req.Value)
 		break
 	case consts.GoCaptchaTypeRotate:
 		var angle int64
 		angle, err = strconv.ParseInt(req.Value, 10, 64)
 		if err == nil {
-			ok, err = h.rotateCaptLogic.CheckData(r.Context(), req.CaptchaKey, int(angle))
+			ok, err = h.rotateCaptLogic.CheckData(ctx, req.CaptchaKey, int(angle))
 		}
 		break
 	default:
@@ -214,14 +237,14 @@ func (h *HTTPHandlers) CheckStatusHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	data, err := h.commonLogic.GetStatusInfo(r.Context(), captchaKey)
+	ok, err := h.commonLogic.CheckStatus(r.Context(), captchaKey)
 	if err != nil {
 		h.logger.Warn("[HttpHandler] Failed to check status, err: ", zap.Error(err))
 		middleware.WriteError(w, http.StatusBadRequest, "failed to check status")
 		return
 	}
 
-	if data != nil && data.Status == 1 {
+	if ok {
 		resp.Code = http.StatusOK
 		resp.Data = "ok"
 	} else {
@@ -304,6 +327,10 @@ func (h *HTTPHandlers) UploadResourceHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// Limit the body before anything reads it: FormValue parses the whole
+	// multipart body.
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+
 	dirname := r.FormValue("dirname")
 	if dirname == "" {
 		middleware.WriteError(w, http.StatusBadRequest, "dirname is required")
@@ -314,8 +341,6 @@ func (h *HTTPHandlers) UploadResourceHandler(w http.ResponseWriter, r *http.Requ
 		middleware.WriteError(w, http.StatusBadRequest, "invalid directory name")
 		return
 	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
 
 	// Parse multipart/form-data
 	if err := r.ParseMultipartForm(maxUploadSize); err != nil {
@@ -331,6 +356,13 @@ func (h *HTTPHandlers) UploadResourceHandler(w http.ResponseWriter, r *http.Requ
 	}
 
 	ret, allDone, err := h.resourceLogic.SaveResource(r.Context(), dirname, files)
+	if errors.Is(err, logic.ErrUnsupportedResourceType) {
+		h.logger.Warn("[HttpHandler] Rejected resource upload, err: ", zap.Error(err))
+		middleware.WriteError(w, http.StatusBadRequest, fmt.Sprintf(
+			"unsupported or invalid file: allowed are png/jpg/jpeg images up to %dx%d and ttf/otf fonts",
+			helper.MaxImageWidth, helper.MaxImageHeight))
+		return
+	}
 	if !ret && err != nil {
 		h.logger.Warn("[HttpHandler] Failed to save resource, err: ", zap.Error(err))
 		middleware.WriteError(w, http.StatusBadRequest, "save resource fail")
@@ -435,6 +467,7 @@ func (h *HTTPHandlers) UpdateHotGoCaptchaConfigHandler(w http.ResponseWriter, r 
 	}
 
 	var conf config2.CaptchaConfig
+	r.Body = http.MaxBytesReader(w, r.Body, maxHotConfigBodySize)
 	if err := json.NewDecoder(r.Body).Decode(&conf); err != nil {
 		middleware.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return

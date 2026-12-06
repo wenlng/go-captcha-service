@@ -7,9 +7,9 @@
 package middleware
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -73,21 +73,22 @@ func APIKeyMiddleware(dc *config.DynamicConfig, logger *zap.Logger) HTTPMiddlewa
 				return
 			}
 
-			apiKeyMap := cfg.GetAPIKeys()
-			if len(apiKeyMap) == 0 {
-				logger.Warn("[HttpMiddleware] Missing API Key")
+			if !cfg.HasAPIKeys() {
+				logger.Warn("[HttpMiddleware] Missing API Key", zap.String("client", r.RemoteAddr))
 				WriteError(w, http.StatusUnauthorized, "missing API Key")
 				return
 			}
 
 			apiKey := r.Header.Get("X-API-Key")
 			if apiKey == "" {
-				logger.Warn("[HttpMiddleware] Missing API Key")
+				logger.Warn("[HttpMiddleware] Missing API Key", zap.String("client", r.RemoteAddr))
 				WriteError(w, http.StatusUnauthorized, "missing API Key")
 				return
 			}
-			if _, exists := apiKeyMap[apiKey]; !exists {
-				logger.Warn("[HttpMiddleware] Invalid API Key", zap.String("key", apiKey))
+			if !cfg.IsValidAPIKey(apiKey) {
+				// Never log the rejected key or anything derived from it:
+				// rejected keys are often mistyped real keys.
+				logger.Warn("[HttpMiddleware] Invalid API Key", zap.String("client", r.RemoteAddr))
 				WriteError(w, http.StatusUnauthorized, "invalid API Key")
 				return
 			}
@@ -100,7 +101,7 @@ func APIKeyMiddleware(dc *config.DynamicConfig, logger *zap.Logger) HTTPMiddlewa
 func RateLimitMiddleware(limiter *DynamicLimiter, logger *zap.Logger) HTTPMiddleware {
 	return func(next HandlerFunc) HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if err := limiter.Wait(r.Context()); err != nil {
+			if !limiter.Allow() {
 				logger.Warn("[HttpMiddleware] Rate limit exceeded", zap.String("client", r.RemoteAddr))
 				WriteError(w, http.StatusTooManyRequests, "rate limit exceeded")
 				return
@@ -152,23 +153,27 @@ func CircuitBreakerMiddleware(breaker *gobreaker.CircuitBreaker, logger *zap.Log
 func CORSMiddleware(dc *config.DynamicConfig, logger *zap.Logger) HTTPMiddleware {
 	return func(next HandlerFunc) HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if !dc.Get().EnableCors {
+			cfg := dc.Get()
+			if !cfg.EnableCors {
 				next(w, r)
 				return
 			}
 
 			origin := r.Header.Get("Origin")
+			allowedOrigins := cfg.CorsAllowedOrigins
 
-			allowedOrigins := []string{"*"}
-			allowOrigin := "*"
-			for _, allowed := range allowedOrigins {
-				if allowed == "*" || allowed == origin {
-					allowOrigin = origin
-					break
+			if len(allowedOrigins) == 0 || isWildcardOrigins(allowedOrigins) {
+				// No whitelist: allow any origin, but never with credentials.
+				// "*" cannot be combined with Access-Control-Allow-Credentials.
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+			} else {
+				w.Header().Add("Vary", "Origin")
+				if origin != "" && isOriginAllowed(origin, allowedOrigins) {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Access-Control-Allow-Credentials", "true")
 				}
 			}
 
-			w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 
 			if requestedHeaders := r.Header.Get("Access-Control-Request-Headers"); requestedHeaders != "" {
@@ -177,23 +182,37 @@ func CORSMiddleware(dc *config.DynamicConfig, logger *zap.Logger) HTTPMiddleware
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Custom-Header")
 			}
 
-			w.Header().Set("Access-Control-Max-Age", "86400")          // CacheMgr preflight response for 24 hours
-			w.Header().Set("Access-Control-Allow-Credentials", "true") // Allow credentials if needed
+			w.Header().Set("Access-Control-Max-Age", "86400") // Cache preflight response for 24 hours
 
 			// Handle preflight (OPTIONS) requests
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-
-			// Processing precheck requests
-			if r.Method == "OPTIONS" {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
 			next(w, r)
 		}
 	}
+}
+
+// isOriginAllowed reports whether origin exactly matches an entry of the
+// whitelist. The comparison is case-insensitive because scheme and host are.
+func isOriginAllowed(origin string, allowed []string) bool {
+	if strings.EqualFold(origin, "null") {
+		// Opaque origins (sandboxed iframes, file: pages) are never trusted.
+		return false
+	}
+	for _, a := range allowed {
+		if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(a), "/"), origin) {
+			return true
+		}
+	}
+	return false
+}
+
+// isWildcardOrigins reports whether the whitelist is just "*", which means
+// "any origin, without credentials" (same as an empty whitelist).
+func isWildcardOrigins(allowed []string) bool {
+	return len(allowed) == 1 && strings.TrimSpace(allowed[0]) == "*"
 }
 
 // DynamicLimiter manages dynamic rate limiting
@@ -209,11 +228,11 @@ func NewDynamicLimiter(qps, burst int) *DynamicLimiter {
 	}
 }
 
-// Wait checks the rate limit
-func (d *DynamicLimiter) Wait(ctx context.Context) error {
+// Allow reports whether a request may proceed now, without waiting.
+func (d *DynamicLimiter) Allow() bool {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.limiter.Wait(ctx)
+	return d.limiter.Allow()
 }
 
 // Update updates rate limit parameters
@@ -237,6 +256,7 @@ func RateLimitHandler(limiter *DynamicLimiter, logger *zap.Logger) HandlerFunc {
 			QPS   int `json:"qps"`
 			Burst int `json:"burst"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 		if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
 			logger.Warn("[HttpMiddleware] Invalid rate limit params", zap.Error(err))
 			WriteError(w, http.StatusBadRequest, "invalid parameters")

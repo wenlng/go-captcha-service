@@ -11,42 +11,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	_ "image/jpeg" // register decoders for image.DecodeConfig
+	_ "image/png"
+	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"strconv"
-	"strings"
 
-	"github.com/bwmarrin/snowflake"
 	"github.com/google/uuid"
 	"github.com/wenlng/go-captcha/v2/base/codec"
 )
 
-var idNode, _ = snowflake.NewNode(1)
-
-// GenerateID ..
-func GenerateID() string {
-	return idNode.Generate().String()
-}
-
-// GenerateIDWithNode ..
-func GenerateIDWithNode(node int64) (string, error) {
-	if node <= 0 {
-		node = 1
-	}
-
-	n, err := snowflake.NewNode(node)
-	if err != nil {
-		return "", err
-	}
-	return n.Generate().String(), nil
-}
-
-// GenUniqueId .
-func GenUniqueId() (string, error) {
-	uid, err := uuid.NewUUID()
+// GenerateCaptchaKey returns an unguessable identifier for a captcha entry:
+// a random (version 4) UUID drawn from crypto/rand. Captcha keys act as
+// bearer tokens, so they must not be sequential or time-based.
+func GenerateCaptchaKey() (string, error) {
+	uid, err := uuid.NewRandom()
 	if err != nil {
 		return "", err
 	}
@@ -154,25 +136,56 @@ func ReadFileStream(filePath string) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
+// Upper bounds for the dimensions of image resources. Decoding allocates
+// memory proportional to width*height, so a small file declaring huge
+// dimensions could otherwise exhaust memory (a "decompression bomb").
+// 4096x4096 RGBA is 64 MiB, far above what any captcha image needs.
+const (
+	MaxImageWidth  = 4096
+	MaxImageHeight = 4096
+)
+
+// CheckImageConfig reads the image header from r and returns an error if
+// the image cannot be decoded or exceeds MaxImageWidth x MaxImageHeight.
+func CheckImageConfig(r io.Reader) error {
+	_, err := checkImageConfig(r)
+	return err
+}
+
+// checkImageConfig is CheckImageConfig that also returns the detected image
+// format ("png" or "jpeg").
+func checkImageConfig(r io.Reader) (string, error) {
+	cfg, format, err := image.DecodeConfig(r)
+	if err != nil {
+		return "", fmt.Errorf("failed to decode image header: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxImageWidth || cfg.Height > MaxImageHeight {
+		return "", fmt.Errorf("image dimensions %dx%d exceed the allowed maximum of %dx%d",
+			cfg.Width, cfg.Height, MaxImageWidth, MaxImageHeight)
+	}
+	return format, nil
+}
+
 // LoadImageData .
 func LoadImageData(filepath string) (image.Image, error) {
 	stream, err := ReadFileStream(filepath)
 	if err != nil {
 		return nil, err
 	}
-	if path.Ext(filepath) == ".png" {
-		png, err := codec.DecodeByteToPng(stream)
-		if err != nil {
-			return nil, err
-		}
-		return png, nil
-	}
-
-	jpeg, err := codec.DecodeByteToJpeg(stream)
+	format, err := checkImageConfig(bytes.NewReader(stream))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", filepath, err)
 	}
-	return jpeg, nil
+	// Pick the decoder from the actual content, not the (case-sensitive)
+	// file extension.
+	switch format {
+	case "png":
+		return codec.DecodeByteToPng(stream)
+	case "jpeg":
+		return codec.DecodeByteToJpeg(stream)
+	default:
+		return nil, fmt.Errorf("%s: unsupported image format %q", filepath, format)
+	}
 }
 
 // DeepEqual depth compares whether two values are exactly the same
@@ -334,10 +347,10 @@ func IsValidDirName(dir string) bool {
 	return re.MatchString(dir)
 }
 
-// IsSubPath check whether the target path is in the root directory
+// IsSubPath reports whether path is root itself or lies within root.
+// Both paths are made absolute and cleaned before comparison, so ".."
+// segments are resolved lexically; symbolic links are not followed.
 func IsSubPath(path, root string) bool {
-	path = filepath.Clean(path)
-
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return false
@@ -347,7 +360,11 @@ func IsSubPath(path, root string) bool {
 		return false
 	}
 
-	return strings.HasPrefix(absRoot, absPath)
+	rel, err := filepath.Rel(absRoot, absPath)
+	if err != nil {
+		return false
+	}
+	return filepath.IsLocal(rel)
 }
 
 // TraverseDir recursively traverse all file paths in the directory

@@ -8,13 +8,11 @@ package gocaptcha
 
 import (
 	"image"
-	"path"
 
 	"github.com/wenlng/go-captcha-assets/resources/images_v2"
 	"github.com/wenlng/go-captcha-assets/resources/tiles"
 	"github.com/wenlng/go-captcha-service/internal/helper"
 	"github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha/config"
-	"github.com/wenlng/go-captcha/v2/base/codec"
 	"github.com/wenlng/go-captcha/v2/slide"
 )
 
@@ -84,27 +82,15 @@ func genSlideResources(conf config.SlideConfig, resources config.ResourceConfig)
 	if len(resources.MasterImage.FileMaps) > 0 {
 		var newImages = make([]image.Image, 0)
 		for _, file := range resources.MasterImage.FileMaps {
-			resourcesPath := helper.GetResourceDirAbsPath()
-			rootDir := resources.MasterImage.FileDir
-			filepath := path.Join(resourcesPath, rootDir, file)
-			stream, err := helper.ReadFileStream(filepath)
+			filepath, err := helper.ResourceFilePath(resources.MasterImage.FileDir, file)
 			if err != nil {
 				return nil, err
 			}
-
-			if path.Ext(file) == ".png" {
-				png, err := codec.DecodeByteToPng(stream)
-				if err != nil {
-					return nil, err
-				}
-				newImages = append(newImages, png)
-			} else {
-				jpeg, err := codec.DecodeByteToJpeg(stream)
-				if err != nil {
-					return nil, err
-				}
-				newImages = append(newImages, jpeg)
+			img, err := helper.LoadImageData(filepath)
+			if err != nil {
+				return nil, err
 			}
+			newImages = append(newImages, img)
 		}
 		newResources = append(newResources, slide.WithBackgrounds(newImages))
 	} else {
@@ -120,21 +106,29 @@ func genSlideResources(conf config.SlideConfig, resources config.ResourceConfig)
 	if len(resources.TileImage.FileMaps) > 0 {
 		var newGraphs = make([]*slide.GraphImage, 0, len(resources.TileImage.FileMaps))
 		for name, file := range resources.TileImage.FileMaps {
-			resourcesPath := helper.GetResourceDirAbsPath()
 			rootDir := resources.TileImage.FileDir
-			overlayImageFilepath := path.Join(resourcesPath, rootDir, file)
+			overlayImageFilepath, err := helper.ResourceFilePath(rootDir, file)
+			if err != nil {
+				return nil, err
+			}
 
-			shadowImageFilepath, ok := resources.TileImage.FileMaps02[name]
+			shadowImageFile, ok := resources.TileImage.FileMaps02[name]
 			if !ok {
 				break
 			}
-			shadowImageFilepath = path.Join(resourcesPath, rootDir, shadowImageFilepath)
+			shadowImageFilepath, err := helper.ResourceFilePath(rootDir, shadowImageFile)
+			if err != nil {
+				return nil, err
+			}
 
-			maskImageFilepath, ok := resources.TileImage.FileMaps03[name]
+			maskImageFile, ok := resources.TileImage.FileMaps03[name]
 			if !ok {
 				break
 			}
-			maskImageFilepath = path.Join(resourcesPath, rootDir, maskImageFilepath)
+			maskImageFilepath, err := helper.ResourceFilePath(rootDir, maskImageFile)
+			if err != nil {
+				return nil, err
+			}
 
 			graph := &slide.GraphImage{}
 

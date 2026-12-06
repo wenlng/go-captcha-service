@@ -8,7 +8,6 @@ package gocaptcha
 
 import (
 	"image"
-	"path"
 	"strings"
 
 	"github.com/golang/freetype"
@@ -165,9 +164,10 @@ func genClickResources(conf config.ClickConfig, resources config.ResourceConfig)
 	if len(resources.Font.FileMaps) > 0 {
 		var newFonts = make([]*truetype.Font, 0)
 		for _, file := range resources.Font.FileMaps {
-			resourcesPath := helper.GetResourceDirAbsPath()
-			rootDir := resources.Font.FileDir
-			filepath := path.Join(resourcesPath, rootDir, file)
+			filepath, err := helper.ResourceFilePath(resources.Font.FileDir, file)
+			if err != nil {
+				return nil, err
+			}
 			stream, err := helper.ReadFileStream(filepath)
 			if err != nil {
 				return nil, err
@@ -194,9 +194,10 @@ func genClickResources(conf config.ClickConfig, resources config.ResourceConfig)
 	if len(resources.MasterImage.FileMaps) > 0 {
 		var newImages = make([]image.Image, 0)
 		for _, file := range resources.MasterImage.FileMaps {
-			resourcesPath := helper.GetResourceDirAbsPath()
-			rootDir := resources.MasterImage.FileDir
-			filepath := path.Join(resourcesPath, rootDir, file)
+			filepath, err := helper.ResourceFilePath(resources.MasterImage.FileDir, file)
+			if err != nil {
+				return nil, err
+			}
 
 			img, err := helper.LoadImageData(filepath)
 			if err != nil {
@@ -218,9 +219,10 @@ func genClickResources(conf config.ClickConfig, resources config.ResourceConfig)
 	if len(resources.ThumbImage.FileMaps) > 0 {
 		var newImages = make([]image.Image, 0)
 		for _, file := range resources.ThumbImage.FileMaps {
-			resourcesPath := helper.GetResourceDirAbsPath()
-			rootDir := resources.ThumbImage.FileDir
-			filepath := path.Join(resourcesPath, rootDir, file)
+			filepath, err := helper.ResourceFilePath(resources.ThumbImage.FileDir, file)
+			if err != nil {
+				return nil, err
+			}
 
 			img, err := helper.LoadImageData(filepath)
 			if err != nil {
@@ -274,9 +276,10 @@ func setupClickShapeCapt(conf config.ClickConfig, resources config.ResourceConfi
 	if len(resources.ShapeImage.FileMaps) > 0 {
 		var newImageMaps = make(map[string]image.Image, 0)
 		for name, file := range resources.ShapeImage.FileMaps {
-			resourcesPath := helper.GetResourceDirAbsPath()
-			rootDir := resources.ShapeImage.FileDir
-			filepath := path.Join(resourcesPath, rootDir, file)
+			filepath, err := helper.ResourceFilePath(resources.ShapeImage.FileDir, file)
+			if err != nil {
+				return nil, err
+			}
 
 			img, err := helper.LoadImageData(filepath)
 			if err != nil {

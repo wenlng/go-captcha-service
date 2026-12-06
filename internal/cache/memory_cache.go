@@ -73,6 +73,22 @@ func (c *MemoryCache) GetCache(ctx context.Context, key string) (string, error) 
 	return item.value, nil
 }
 
+// GetDelCache atomically retrieves and removes a value from memory cache
+func (c *MemoryCache) GetDelCache(ctx context.Context, key string) (string, error) {
+	key = c.prefix + key
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	item, exists := c.items[key]
+	if !exists {
+		return "", nil
+	}
+	delete(c.items, key)
+	if item.expiration <= time.Now().UnixNano() {
+		return "", nil
+	}
+	return item.value, nil
+}
+
 // SetCache stores a value in memory cache
 func (c *MemoryCache) SetCache(ctx context.Context, key, value string) error {
 	key = c.prefix + key

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
-	"go.etcd.io/etcd/client/v3/concurrency"
 )
 
 // EtcdClient implements the Cache interface for etcd
@@ -65,32 +64,45 @@ func (c *EtcdClient) GetCache(ctx context.Context, key string) (string, error) {
 	return string(resp.Kvs[0].Value), nil
 }
 
-// SetCache stores a value in etcd
-func (c *EtcdClient) SetCache(ctx context.Context, key, value string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+// GetDelCache atomically retrieves and removes a value from etcd
+func (c *EtcdClient) GetDelCache(ctx context.Context, key string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
 	key = c.prefix + key
-	session, err := concurrency.NewSession(c.client, concurrency.WithTTL(int(c.ttl/time.Second)))
+	resp, err := c.client.Delete(ctx, key, clientv3.WithPrevKV())
 	if err != nil {
-		return fmt.Errorf("failed to create etcd session: %v", err)
-	}
-	defer session.Close()
-
-	prefix := "http"
-	if strings.Contains(key, ":grpc:") {
-		prefix = "grpc"
-	}
-	mutex := concurrency.NewMutex(session, "/go-captcha-cache-lock/"+prefix)
-	if err = mutex.Lock(ctx); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			return fmt.Errorf("etcd lock timeout: %v", err)
+			return "", fmt.Errorf("etcd getdel timeout: %v", err)
 		}
-		return fmt.Errorf("failed to acquire etcd lock: %v", err)
+		return "", fmt.Errorf("etcd getdel error: %v", err)
 	}
-	defer mutex.Unlock(ctx)
+	if len(resp.PrevKvs) == 0 {
+		return "", nil
+	}
+	return string(resp.PrevKvs[0].Value), nil
+}
 
-	_, err = c.client.Put(ctx, key, value, clientv3.WithLease(session.Lease()))
+// SetCache stores a value in etcd. The key is attached to its own lease with
+// the configured TTL, so etcd removes it when the TTL expires.
+func (c *EtcdClient) SetCache(ctx context.Context, key, value string) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	key = c.prefix + key
+	ttl := int64(c.ttl / time.Second)
+	if ttl < 1 {
+		ttl = 1
+	}
+	lease, err := c.client.Grant(ctx, ttl)
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("etcd lease grant timeout: %v", err)
+		}
+		return fmt.Errorf("etcd lease grant error: %v", err)
+	}
+
+	_, err = c.client.Put(ctx, key, value, clientv3.WithLease(lease.ID))
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return fmt.Errorf("etcd put timeout: %v", err)

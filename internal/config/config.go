@@ -1,8 +1,11 @@
 package config
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,25 +29,44 @@ const (
 type Config struct {
 	ServiceNode int64 `json:"service_node"`
 
-	ConfigVersion  int64    `json:"config_version"`
-	ServiceName    string   `json:"service_name"`
-	HTTPHost       string   `json:"http_host"`
-	HTTPPort       string   `json:"http_port"`
-	GRPCHost       string   `json:"grpc_host"`
-	GRPCPort       string   `json:"grpc_port"`
-	CacheAddrs     string   `json:"cache_addrs"`
-	CacheUsername  string   `json:"cache_username"`
-	CachePassword  string   `json:"cache_password"`
-	CacheDB        string   `json:"cache_db"`
-	CacheType      string   `json:"cache_type"` // redis, memory, etcd, memcache
-	CacheTTL       int      `json:"cache_ttl"`  // seconds
-	CacheKeyPrefix string   `json:"cache_key_prefix"`
-	RateLimitQPS   int      `json:"rate_limit_qps"`
-	RateLimitBurst int      `json:"rate_limit_burst"`
-	EnableCors     bool     `json:"enable_cors"`
-	APIKeys        []string `json:"api_keys"`
-	AuthAPIs       []string `json:"auth_apis"`
-	LogLevel       string   `json:"log_level"` // error, debug, info, none
+	ConfigVersion  int64  `json:"config_version"`
+	ServiceName    string `json:"service_name"`
+	HTTPHost       string `json:"http_host"`
+	HTTPPort       string `json:"http_port"`
+	GRPCHost       string `json:"grpc_host"`
+	GRPCPort       string `json:"grpc_port"`
+	CacheAddrs     string `json:"cache_addrs"`
+	CacheUsername  string `json:"cache_username"`
+	CachePassword  string `json:"cache_password"`
+	CacheDB        string `json:"cache_db"`
+	CacheType      string `json:"cache_type"` // redis, memory, etcd, memcache
+	CacheTTL       int    `json:"cache_ttl"`  // seconds
+	CacheKeyPrefix string `json:"cache_key_prefix"`
+	RateLimitQPS   int    `json:"rate_limit_qps"`
+	RateLimitBurst int    `json:"rate_limit_burst"`
+	// PerIPRateLimitQPS limits HTTP requests per client IP (0 disables it).
+	PerIPRateLimitQPS   float64 `json:"per_ip_rate_limit_qps"`
+	PerIPRateLimitBurst int     `json:"per_ip_rate_limit_burst"`
+	// GRPCPerIPRateLimitQPS limits gRPC calls per peer IP (0 disables it).
+	// gRPC callers are usually backends, so this is separate from the HTTP
+	// limit and off by default.
+	GRPCPerIPRateLimitQPS   float64 `json:"grpc_per_ip_rate_limit_qps"`
+	GRPCPerIPRateLimitBurst int     `json:"grpc_per_ip_rate_limit_burst"`
+	// TrustedProxies lists reverse proxies (IPs or CIDRs) whose
+	// X-Forwarded-For header is used to determine the client IP.
+	TrustedProxies []string `json:"trusted_proxies"`
+	// BindCaptchaToClientIP makes a captcha verifiable only from the client
+	// IP that requested it.
+	BindCaptchaToClientIP bool `json:"bind_captcha_to_client_ip"`
+	EnableCors            bool `json:"enable_cors"`
+	// CorsAllowedOrigins lists the only origins that may call the API
+	// cross-origin; listed origins are also allowed credentials. When empty
+	// (or ["*"]), any origin is allowed without credentials
+	// ("Access-Control-Allow-Origin: *").
+	CorsAllowedOrigins []string `json:"cors_allowed_origins"`
+	APIKeys            []string `json:"api_keys"`
+	AuthAPIs           []string `json:"auth_apis"`
+	LogLevel           string   `json:"log_level"` // error, debug, info, none
 
 	EnableDynamicConfig         bool   `json:"enable_dynamic_config"`
 	DynamicConfigType           string `json:"dynamic_config_type"` // etcd, zookeeper, consul, nacos
@@ -77,30 +99,57 @@ type Config struct {
 	ServiceDiscoveryTlsCaFile      string `json:"service_discovery_tls_ca_file"`
 }
 
-// GetAuthAPIs ..
+// GetAuthAPIs returns the set of HTTP paths and gRPC methods that require an
+// API key.
+//
+// Every built-in protected endpoint (see getDefaultAuthAPIs: /rate-limit, all
+// /api/v1/manage/* endpoints and the gRPC GetStatusInfo/DelStatusInfo methods)
+// is always included, even when auth_apis is overridden in the configuration.
+// These endpoints read or change service-wide state and must never be exposed
+// anonymously because an operator listed only some of them. auth_apis can
+// therefore only add endpoints to the protected set, never remove one.
 func (cfg *Config) GetAuthAPIs() map[string]struct{} {
 	apisMap := make(map[string]struct{})
 
-	authApis := getDefaultAuthAPIs()
-	if len(cfg.AuthAPIs) > 0 {
-		authApis = cfg.AuthAPIs
+	for _, key := range getDefaultAuthAPIs() {
+		apisMap[key] = struct{}{}
 	}
-
-	for _, key := range authApis {
+	for _, key := range cfg.AuthAPIs {
 		apisMap[key] = struct{}{}
 	}
 
 	return apisMap
 }
 
-// GetAPIKeys ..
-func (cfg *Config) GetAPIKeys() map[string]struct{} {
-	apiKeyMap := make(map[string]struct{})
-	for _, key := range cfg.APIKeys {
-		apiKeyMap[key] = struct{}{}
+// HasAPIKeys reports whether at least one API key is configured.
+func (cfg *Config) HasAPIKeys() bool {
+	return len(cfg.APIKeys) > 0
+}
+
+// IsValidAPIKey reports whether key matches one of the configured API keys.
+//
+// The comparison is done in constant time with respect to the key contents:
+// both the candidate and every configured key are hashed with SHA-256 so that
+// the compared values always have the same length, the digests are compared
+// with subtle.ConstantTimeCompare, and all configured keys are checked without
+// an early exit. Only the number of configured keys influences the timing.
+// An empty candidate never matches.
+func (cfg *Config) IsValidAPIKey(key string) bool {
+	if key == "" {
+		return false
 	}
 
-	return apiKeyMap
+	candidate := sha256.Sum256([]byte(key))
+	match := 0
+	for _, configured := range cfg.APIKeys {
+		if configured == "" {
+			continue
+		}
+		digest := sha256.Sum256([]byte(configured))
+		match |= subtle.ConstantTimeCompare(candidate[:], digest[:])
+	}
+
+	return match == 1
 }
 
 // DynamicConfig .
@@ -248,6 +297,7 @@ func (dc *DynamicConfig) HotUpdate(cfg Config) error {
 	dc.Config.CacheType = cfg.CacheType
 	dc.Config.CacheTTL = cfg.CacheTTL
 	dc.Config.CacheKeyPrefix = cfg.CacheKeyPrefix
+	dc.Config.CorsAllowedOrigins = cfg.CorsAllowedOrigins
 
 	if cfg.RateLimitQPS > 0 {
 		dc.Config.RateLimitQPS = cfg.RateLimitQPS
@@ -255,6 +305,12 @@ func (dc *DynamicConfig) HotUpdate(cfg Config) error {
 	if cfg.RateLimitBurst > 0 {
 		dc.Config.RateLimitBurst = cfg.RateLimitBurst
 	}
+	dc.Config.PerIPRateLimitQPS = cfg.PerIPRateLimitQPS
+	dc.Config.PerIPRateLimitBurst = cfg.PerIPRateLimitBurst
+	dc.Config.GRPCPerIPRateLimitQPS = cfg.GRPCPerIPRateLimitQPS
+	dc.Config.GRPCPerIPRateLimitBurst = cfg.GRPCPerIPRateLimitBurst
+	dc.Config.TrustedProxies = cfg.TrustedProxies
+	dc.Config.BindCaptchaToClientIP = cfg.BindCaptchaToClientIP
 
 	return nil
 }
@@ -322,6 +378,10 @@ func Load(file string) (Config, error) {
 	return config, nil
 }
 
+// maxMemcacheTTL is the largest relative expiration (30 days, in seconds) that
+// Memcached accepts; larger values are interpreted as absolute Unix timestamps.
+const maxMemcacheTTL = 60 * 60 * 24 * 30
+
 // Validate checks the configuration for validity
 func Validate(config Config) error {
 	if !isValidPort(config.HTTPPort) {
@@ -350,6 +410,11 @@ func Validate(config Config) error {
 	if config.CacheTTL <= 0 {
 		return fmt.Errorf("cache_ttl must be positive: %d", config.CacheTTL)
 	}
+	// Memcached treats an expiration above 30 days as an absolute Unix
+	// timestamp, so a larger relative TTL would make every entry expire at once.
+	if config.CacheType == "memcache" && config.CacheTTL > maxMemcacheTTL {
+		return fmt.Errorf("cache_ttl must not exceed %d seconds (30 days) for memcache: %d", maxMemcacheTTL, config.CacheTTL)
+	}
 
 	validDiscoveryTypes := map[string]bool{
 		"etcd":      true,
@@ -376,6 +441,21 @@ func Validate(config Config) error {
 	}
 	if config.RateLimitBurst <= 0 {
 		return fmt.Errorf("rate_limit_burst must be positive: %d", config.RateLimitBurst)
+	}
+	if config.PerIPRateLimitQPS < 0 {
+		return fmt.Errorf("per_ip_rate_limit_qps must not be negative: %v", config.PerIPRateLimitQPS)
+	}
+	if config.PerIPRateLimitQPS > 0 && config.PerIPRateLimitBurst <= 0 {
+		return fmt.Errorf("per_ip_rate_limit_burst must be positive when per_ip_rate_limit_qps is set: %d", config.PerIPRateLimitBurst)
+	}
+	if config.GRPCPerIPRateLimitQPS < 0 {
+		return fmt.Errorf("grpc_per_ip_rate_limit_qps must not be negative: %v", config.GRPCPerIPRateLimitQPS)
+	}
+	if config.GRPCPerIPRateLimitQPS > 0 && config.GRPCPerIPRateLimitBurst <= 0 {
+		return fmt.Errorf("grpc_per_ip_rate_limit_burst must be positive when grpc_per_ip_rate_limit_qps is set: %d", config.GRPCPerIPRateLimitBurst)
+	}
+	if err := validateTrustedProxies(config.TrustedProxies); err != nil {
+		return err
 	}
 
 	if len(config.APIKeys) > 0 {
@@ -581,10 +661,29 @@ func DefaultConfig() Config {
 	}
 }
 
+// validateTrustedProxies checks that every entry is an IP address or a CIDR.
+func validateTrustedProxies(list []string) error {
+	for _, item := range list {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			if _, _, err := net.ParseCIDR(item); err != nil {
+				return fmt.Errorf("invalid trusted_proxies entry: %q", item)
+			}
+		} else if net.ParseIP(item) == nil {
+			return fmt.Errorf("invalid trusted_proxies entry: %q", item)
+		}
+	}
+	return nil
+}
+
 // getDefaultAuthAPIs ..
 func getDefaultAuthAPIs() []string {
 	return []string{
 		// http
+		"/rate-limit",
 		"/api/v1/manage/get-status-info",
 		"/api/v1/manage/del-status-info",
 		"/api/v1/manage/upload-resource",

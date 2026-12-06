@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"sync"
 
@@ -128,6 +127,9 @@ func (dc *DynamicCaptchaConfig) UnMarshalConfig(str string) error {
 	if err != nil {
 		return err
 	}
+	if err = Validate(config); err != nil {
+		return err
+	}
 
 	dc.mu.Lock()
 	dc.Config = config
@@ -236,55 +238,67 @@ func Load(file string) (CaptchaConfig, error) {
 
 // Validate checks the configuration for validity
 func Validate(config CaptchaConfig) error {
-	filepathList := make([]string, 0, 0)
-	resourcePath := helper.GetResourceDirAbsPath()
+	res := config.Resources
 
-	fontConfig := config.Resources.Font
-	for _, f := range fontConfig.FileMaps {
-		filepathList = append(filepathList, path.Join(resourcePath, fontConfig.FileDir, f))
-	}
-
-	shapeImageConfig := config.Resources.ShapeImage
-	for _, f := range shapeImageConfig.FileMaps {
-		filepathList = append(filepathList, path.Join(resourcePath, shapeImageConfig.FileDir, f))
-	}
-
-	MasterImageConfig := config.Resources.MasterImage
-	for _, f := range MasterImageConfig.FileMaps {
-		filepathList = append(filepathList, path.Join(resourcePath, MasterImageConfig.FileDir, f))
-	}
-
-	ThumbImageConfig := config.Resources.ThumbImage
-	for _, f := range ThumbImageConfig.FileMaps {
-		filepathList = append(filepathList, path.Join(resourcePath, ThumbImageConfig.FileDir, f))
-	}
-
-	TileImageConfig := config.Resources.TileImage
-	for _, f := range TileImageConfig.FileMaps {
-		filepathList = append(filepathList, path.Join(resourcePath, TileImageConfig.FileDir, f))
-	}
-	for _, f := range TileImageConfig.FileMaps02 {
-		filepathList = append(filepathList, path.Join(resourcePath, TileImageConfig.FileDir, f))
-	}
-	for _, f := range TileImageConfig.FileMaps03 {
-		filepathList = append(filepathList, path.Join(resourcePath, TileImageConfig.FileDir, f))
-	}
-
-	if err := isValidFileExist(filepathList); err != nil {
+	// Fonts only need to exist inside the resource directory.
+	if err := validateResourceFiles(res.Font.FileDir, res.Font.FileMaps, false); err != nil {
 		return err
+	}
+
+	// Images must additionally have a decodable header with bounded dimensions.
+	imageSets := []struct {
+		dir   string
+		files map[string]string
+	}{
+		{res.ShapeImage.FileDir, res.ShapeImage.FileMaps},
+		{res.MasterImage.FileDir, res.MasterImage.FileMaps},
+		{res.ThumbImage.FileDir, res.ThumbImage.FileMaps},
+		{res.TileImage.FileDir, res.TileImage.FileMaps},
+		{res.TileImage.FileDir, res.TileImage.FileMaps02},
+		{res.TileImage.FileDir, res.TileImage.FileMaps03},
+	}
+	for _, set := range imageSets {
+		if err := validateResourceFiles(set.dir, set.files, true); err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
-// isValidFileExist checks if the file is existed
-func isValidFileExist(filePaths []string) error {
-	for _, filePath := range filePaths {
+// validateResourceFiles checks that every file resolves inside the resource
+// directory, exists and is a regular file. If isImage is set, the image
+// header is also checked against helper.MaxImageWidth/MaxImageHeight.
+func validateResourceFiles(dir string, files map[string]string, isImage bool) error {
+	for _, f := range files {
+		filePath, err := helper.ResourceFilePath(dir, f)
+		if err != nil {
+			return err
+		}
 		if ok := helper.FileExists(filePath); !ok {
 			return fmt.Errorf("file not exist: %s", filePath)
 		} else if ok = helper.IsFile(filePath); !ok {
 			return fmt.Errorf("not file type: %s", filePath)
 		}
+		if isImage {
+			if err = checkImageFile(filePath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkImageFile verifies the dimensions of the image stored at filePath.
+func checkImageFile(filePath string) error {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	if err = helper.CheckImageConfig(f); err != nil {
+		return fmt.Errorf("invalid image %s: %w", filePath, err)
 	}
 	return nil
 }
