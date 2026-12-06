@@ -92,12 +92,13 @@ func (cl *ClickCaptLogic) GetData(ctx context.Context, id string) (res *adapt.Ca
 		Type:   ttype,
 		Status: 0,
 	}
+	bindClient(ctx, cl.dynamicCfg.Get(), cacheData)
 	cacheDataByte, err := json.Marshal(cacheData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to json marshal: %v", err)
 	}
 
-	key, err := helper.GenerateIDWithNode(cl.dynamicCfg.Get().ServiceNode)
+	key, err := helper.GenerateCaptchaKey()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate id: %v", err)
 	}
@@ -116,27 +117,28 @@ func (cl *ClickCaptLogic) GetData(ctx context.Context, id string) (res *adapt.Ca
 	return res, nil
 }
 
-// CheckData .
+// CheckData verifies the answer for a click captcha. The captcha entry is
+// consumed by the first check: whether the answer is right or wrong, later
+// checks for the same key return false.
 func (cl *ClickCaptLogic) CheckData(ctx context.Context, key string, dots string) (bool, error) {
 	if key == "" {
 		return false, fmt.Errorf("invalid key")
 	}
 
-	cacheData, err := cl.cacheMgr.GetCache().GetCache(ctx, key)
-	if err != nil {
-		return false, fmt.Errorf("failed to get cache: %v", err)
+	c := cl.cacheMgr.GetCache()
+	cacheCaptData, err := takePendingCaptCacheData(ctx, c, key)
+	if err != nil || cacheCaptData == nil {
+		return false, err
 	}
 
-	if cacheData == "" {
+	if cacheCaptData.Status != captStatusPending {
 		return false, nil
 	}
 
-	src := strings.Split(dots, ",")
-
-	var cacheCaptData *cache.CaptCacheData
-	err = json.Unmarshal([]byte(cacheData), &cacheCaptData)
-	if err != nil {
-		return false, fmt.Errorf("failed to json unmarshal: %v", err)
+	// Reject entries issued for a different captcha type (the id in the
+	// request is chosen by the client).
+	if !isCaptType(cacheCaptData, consts.GoCaptchaTypeClick, consts.GoCaptchaTypeClickShape) {
+		return false, nil
 	}
 
 	var dct map[int]*click.Dot
@@ -149,12 +151,9 @@ func (cl *ClickCaptLogic) CheckData(ctx context.Context, key string, dots string
 		return false, fmt.Errorf("failed to json unmarshal: %v", err)
 	}
 
-	if cacheCaptData.Status == 2 {
-		return false, nil
-	}
-
+	src := strings.Split(dots, ",")
 	ret := false
-	if (len(dct) * 2) == len(src) {
+	if (len(dct)*2) == len(src) && clientMatches(ctx, cacheCaptData) {
 		for i := 0; i < len(dct); i++ {
 			dot := dct[i]
 			j := i * 2
@@ -168,20 +167,14 @@ func (cl *ClickCaptLogic) CheckData(ctx context.Context, key string, dots string
 		}
 	}
 
-	if ret {
-		cacheCaptData.Status = 1
-	} else {
-		cacheCaptData.Status = 2
+	if !ret {
+		return false, nil
 	}
 
-	cacheDataByte, err := json.Marshal(cacheCaptData)
-	if err != nil {
-		return ret, fmt.Errorf("failed to json marshal: %v", err)
-	}
-
-	err = cl.cacheMgr.GetCache().SetCache(ctx, key, string(cacheDataByte))
-	if err != nil {
-		return ret, fmt.Errorf("failed to update cache:: %v", err)
+	// Fail closed: the entry is already consumed, so if it cannot be stored
+	// as verified the answer is rejected and the user needs a new captcha.
+	if err = markCaptVerified(ctx, c, key, cacheCaptData); err != nil {
+		return false, err
 	}
 
 	return ret, nil

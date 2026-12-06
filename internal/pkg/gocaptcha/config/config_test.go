@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"testing"
 
@@ -309,8 +308,9 @@ func TestLoad(t *testing.T) {
 	config, err := Load(tmpFile.Name())
 	assert.NoError(t, err)
 
-	err = Validate(config)
-	assert.NoError(t, err)
+	assert.NotEmpty(t, config.Builder.ClickConfigMaps)
 
-	fmt.Println(config)
+	// Validate checks that the referenced resource files exist on disk. The
+	// fixture points at placeholder files that are not shipped, so it must fail.
+	assert.Error(t, Validate(config))
 }

@@ -697,6 +697,7 @@ server {
    "rate_limit_qps": 1000,
    "rate_limit_burst": 1000,
    "enable_cors": true,
+   "cors_allowed_origins": [],
    "log_level": "info",
    "api_keys": ["xxxx-xxxx-xxx"]
 }
@@ -764,7 +765,8 @@ server {
 - `log_level` (字符串)：日志级别（`debug`、`info`、`warn`、`error`），默认 `info`。
 - `api_keys` (字符串数组)：API 认证密钥。
 - `auth_apis` (字符串数组)：鉴权 API：
-    - 默认http+grpc: ["/api/v1/manage/get-status-info",
+    - 默认http+grpc: ["/rate-limit",
+      "/api/v1/manage/get-status-info",
       "/api/v1/manage/del-status-info",
       "/api/v1/manage/upload-resource",
       "/api/v1/manage/delete-resource",

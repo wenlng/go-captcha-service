@@ -46,6 +46,8 @@ type App struct {
 	grpcServer     *grpc.Server
 	cacheBreaker   *gobreaker.CircuitBreaker
 	limiter        *middleware.DynamicLimiter
+	ipLimiter      *middleware.IPRateLimiter
+	grpcIPLimiter  *middleware.IPRateLimiter
 	captcha        *gocaptcha.GoCaptcha
 }
 
@@ -372,6 +374,8 @@ func NewApp() (*App, error) {
 		configManager:  configManager,
 		cacheBreaker:   cacheBreaker,
 		limiter:        limiter,
+		ipLimiter:      middleware.NewIPRateLimiter(),
+		grpcIPLimiter:  middleware.NewIPRateLimiter(),
 		captcha:        captcha,
 	}, nil
 }
@@ -439,6 +443,8 @@ func (a *App) startHTTPServer(svcCtx *common.SvcContext, cfg *config.Config) err
 
 	middlewares = append(middlewares,
 		middleware.CORSMiddleware(a.dynamicCfg, a.logger),
+		// Per-IP limit runs before API-key checks so that key guessing is throttled too.
+		middleware.PerIPRateLimitMiddleware(a.dynamicCfg, a.ipLimiter, a.logger),
 		middleware.APIKeyMiddleware(a.dynamicCfg, a.logger),
 		middleware.LoggingMiddleware(a.logger),
 		middleware.RateLimitMiddleware(a.limiter, a.logger),
@@ -499,7 +505,11 @@ func (a *App) startGRPCServer(svcCtx *common.SvcContext, cfg *config.Config) err
 
 	interceptor := middleware.UnaryServerInterceptor(a.dynamicCfg, a.logger, a.cacheBreaker)
 	a.grpcServer = grpc.NewServer(
-		grpc.UnaryInterceptor(interceptor),
+		// Per-IP limit first, so that API-key guessing is throttled too.
+		grpc.ChainUnaryInterceptor(
+			middleware.PerIPRateLimitUnaryInterceptor(a.dynamicCfg, a.grpcIPLimiter, a.logger),
+			interceptor,
+		),
 		grpc.MaxRecvMsgSize(4*1024*1024),
 		grpc.MaxSendMsgSize(4*1024*1024),
 		grpc.MaxConcurrentStreams(1000),

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
 	"github.com/wenlng/go-captcha-service/internal/config"
@@ -31,25 +32,26 @@ func UnaryServerInterceptor(dc *config.DynamicConfig, logger *zap.Logger, breake
 		methodName := info.FullMethod
 		authApisMap := cfg.GetAuthAPIs()
 		if _, exists := authApisMap[methodName]; exists {
-			apiKeyMap := cfg.GetAPIKeys()
-			if len(apiKeyMap) == 0 {
-				logger.Warn("[GrpcMiddleware] Missing metadata")
+			client := grpcClientAddr(ctx)
+			if !cfg.HasAPIKeys() {
+				logger.Warn("[GrpcMiddleware] Missing metadata", zap.String("client", client))
 				return nil, status.Error(codes.Unauthenticated, "missing API Key")
 			}
 
 			md, ok := metadata.FromIncomingContext(ctx)
 			if !ok {
-				logger.Warn("[GrpcMiddleware] Missing metadata")
+				logger.Warn("[GrpcMiddleware] Missing metadata", zap.String("client", client))
 				return nil, status.Error(codes.Unauthenticated, "missing API Key")
 			}
 
 			apiKeys := md.Get("x-api-key")
 			if len(apiKeys) == 0 || apiKeys[0] == "" {
-				logger.Warn("[GrpcMiddleware] Missing API Key in metadata")
+				logger.Warn("[GrpcMiddleware] Missing API Key in metadata", zap.String("client", client))
 				return nil, status.Error(codes.Unauthenticated, "missing API Key")
 			}
-			if _, exists := apiKeyMap[apiKeys[0]]; !exists {
-				logger.Warn("[GrpcMiddleware] Invalid API Key", zap.String("key", apiKeys[0]))
+			if !cfg.IsValidAPIKey(apiKeys[0]) {
+				// Never log the rejected key or anything derived from it.
+				logger.Warn("[GrpcMiddleware] Invalid API Key", zap.String("client", client))
 				return nil, status.Error(codes.Unauthenticated, "invalid API Key")
 			}
 		}
@@ -79,4 +81,13 @@ func UnaryServerInterceptor(dc *config.DynamicConfig, logger *zap.Logger, breake
 
 		return resp, err
 	}
+}
+
+// grpcClientAddr returns the remote address of the gRPC peer, or "unknown"
+// when it is not available.
+func grpcClientAddr(ctx context.Context) string {
+	if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+		return p.Addr.String()
+	}
+	return "unknown"
 }

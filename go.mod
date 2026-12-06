@@ -4,7 +4,6 @@ go 1.23.0
 
 require (
 	github.com/alicebob/miniredis/v2 v2.32.1
-	github.com/bwmarrin/snowflake v0.3.0
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0
 	github.com/google/uuid v1.6.0

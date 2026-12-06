@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -14,13 +13,13 @@ func TestLoad(t *testing.T) {
 {
 	"http_port": "8080",
 	"grpc_port": "50051",
-	"redis_addrs": "localhost:6379",
+	"cache_addrs": "localhost:6379",
 	"etcd_addrs": "localhost:2379",
 	"memcache_addrs": "localhost:11211",
 	"cache_type": "redis",
 	"cache_ttl": 60,
 	"cache_cleanup_interval": 10,
-	"service_discovery": "etcd",
+	"service_discovery_type": "etcd",
 	"service_discovery_addrs": "localhost:2379",
 	"rate_limit_qps": 1000,
 	"rate_limit_burst": 1000,
@@ -45,10 +44,10 @@ func TestValidate(t *testing.T) {
 	config := Config{
 		HTTPPort:              "8080",
 		GRPCPort:              "50051",
-		RedisAddrs:            "localhost:6379",
+		CacheAddrs:            "localhost:6379",
 		CacheType:             "redis",
 		CacheTTL:              60,
-		ServiceDiscovery:      "etcd",
+		ServiceDiscoveryType:  "etcd",
 		ServiceDiscoveryAddrs: "localhost:2379",
 		RateLimitQPS:          1000,
 		RateLimitBurst:        1000,
@@ -56,10 +55,11 @@ func TestValidate(t *testing.T) {
 	}
 	assert.NoError(t, Validate(config))
 
-	config.APIKeys = nil
-	assert.Error(t, Validate(config))
-
 	config.APIKeys = []string{""}
+	assert.Error(t, Validate(config))
+	config.APIKeys = []string{"key1"}
+
+	config.CacheType = "unknown"
 	assert.Error(t, Validate(config))
 }
 
@@ -68,13 +68,13 @@ func TestDynamicConfig(t *testing.T) {
 {
 	"http_port": "8080",
 	"grpc_port": "50051",
-	"redis_addrs": "localhost:6379",
+	"cache_addrs": "localhost:6379",
 	"etcd_addrs": "localhost:2379",
 	"memcache_addrs": "localhost:11211",
 	"cache_type": "redis",
 	"cache_ttl": 60,
 	"cache_cleanup_interval": 10,
-	"service_discovery": "etcd",
+	"service_discovery_type": "etcd",
 	"service_discovery_addrs": "localhost:2379",
 	"rate_limit_qps": 1000,
 	"rate_limit_burst": 1000,
@@ -101,13 +101,13 @@ func TestDynamicConfig(t *testing.T) {
 {
 	"http_port": "8080",
 	"grpc_port": "50051",
-	"redis_addrs": "localhost:6379",
+	"cache_addrs": "localhost:6379",
 	"etcd_addrs": "localhost:2379",
 	"memcache_addrs": "localhost:11211",
 	"cache_type": "redis",
 	"cache_ttl": 60,
 	"cache_cleanup_interval": 10,
-	"service_discovery": "etcd",
+	"service_discovery_type": "etcd",
 	"service_discovery_addrs": "localhost:2379",
 	"rate_limit_qps": 2000,
 	"rate_limit_burst": 2000,
@@ -117,10 +117,91 @@ func TestDynamicConfig(t *testing.T) {
 	err = os.WriteFile(configPath, []byte(newContent), 0644)
 	assert.NoError(t, err)
 
-	// Wait for reload
-	time.Sleep(100 * time.Millisecond)
+	// File watching is disabled for this instance, so apply the new file explicitly
+	newCfg, err := Load(configPath)
+	assert.NoError(t, err)
+	assert.NoError(t, dc.HotUpdate(newCfg))
 
 	cfg = dc.Get()
 	assert.Equal(t, []string{"key2", "key3"}, cfg.APIKeys)
 	assert.Equal(t, 2000, cfg.RateLimitQPS)
+}
+
+func TestRateLimitEndpointAlwaysRequiresAuth(t *testing.T) {
+	cfg := DefaultConfig()
+	_, ok := cfg.GetAuthAPIs()["/rate-limit"]
+	assert.True(t, ok, "default auth_apis must protect /rate-limit")
+
+	// An explicit auth_apis list that omits /rate-limit must not expose it.
+	cfg.AuthAPIs = []string{"/api/v1/manage/get-config"}
+	apis := cfg.GetAuthAPIs()
+	_, ok = apis["/rate-limit"]
+	assert.True(t, ok, "/rate-limit must stay protected when auth_apis is overridden")
+	_, ok = apis["/api/v1/manage/get-config"]
+	assert.True(t, ok)
+}
+
+func TestAuthAPIsOverrideKeepsDefaultEndpoints(t *testing.T) {
+	cfg := DefaultConfig()
+	// An override that lists none of the built-in endpoints must not expose
+	// any of them, and the extra endpoint must be protected as well.
+	cfg.AuthAPIs = []string{"/api/v1/public/get-data"}
+	apis := cfg.GetAuthAPIs()
+	for _, api := range getDefaultAuthAPIs() {
+		_, ok := apis[api]
+		assert.True(t, ok, "%s must stay protected when auth_apis is overridden", api)
+	}
+	for _, api := range []string{
+		"/api/v1/manage/get-config",
+		"/api/v1/manage/update-hot-config",
+		"/gocaptcha.GoCaptchaService/GetStatusInfo",
+		"/gocaptcha.GoCaptchaService/DelStatusInfo",
+	} {
+		_, ok := apis[api]
+		assert.True(t, ok, api)
+	}
+	_, ok := apis["/api/v1/public/get-data"]
+	assert.True(t, ok)
+	assert.Len(t, apis, len(getDefaultAuthAPIs())+1)
+}
+
+func TestIsValidAPIKey(t *testing.T) {
+	cfg := Config{APIKeys: []string{"key1", "a-much-longer-key-2"}}
+	assert.True(t, cfg.HasAPIKeys())
+	assert.True(t, cfg.IsValidAPIKey("key1"))
+	assert.True(t, cfg.IsValidAPIKey("a-much-longer-key-2"))
+	assert.False(t, cfg.IsValidAPIKey(""))
+	assert.False(t, cfg.IsValidAPIKey("key"))
+	assert.False(t, cfg.IsValidAPIKey("key10"))
+	assert.False(t, cfg.IsValidAPIKey("KEY1"))
+
+	empty := Config{}
+	assert.False(t, empty.HasAPIKeys())
+	assert.False(t, empty.IsValidAPIKey("key1"))
+
+	// An empty configured key must never match.
+	withEmpty := Config{APIKeys: []string{""}}
+	assert.False(t, withEmpty.IsValidAPIKey(""))
+}
+
+func TestValidatePerIPRateLimit(t *testing.T) {
+	cfg := DefaultConfig()
+	assert.NoError(t, Validate(cfg), "disabled by default")
+
+	cfg.PerIPRateLimitQPS = 5
+	assert.Error(t, Validate(cfg), "burst is required when enabled")
+
+	cfg.PerIPRateLimitBurst = 10
+	assert.NoError(t, Validate(cfg))
+
+	cfg.PerIPRateLimitQPS = -1
+	assert.Error(t, Validate(cfg))
+	cfg.PerIPRateLimitQPS = 5
+
+	cfg.TrustedProxies = []string{"10.0.0.0/8", "192.168.1.1", "::1"}
+	assert.NoError(t, Validate(cfg))
+	cfg.TrustedProxies = []string{"10.0.0.0/33"}
+	assert.Error(t, Validate(cfg))
+	cfg.TrustedProxies = []string{"proxy.local"}
+	assert.Error(t, Validate(cfg))
 }

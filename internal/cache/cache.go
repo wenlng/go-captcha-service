@@ -26,6 +26,10 @@ const (
 // Cache defines the interface for cache operations
 type Cache interface {
 	GetCache(ctx context.Context, key string) (string, error)
+	// GetDelCache atomically reads and removes a value. It returns "" when the
+	// key does not exist. When several callers race on the same key, at most
+	// one of them receives the value.
+	GetDelCache(ctx context.Context, key string) (string, error)
 	SetCache(ctx context.Context, key, value string) error
 	DeleteCache(ctx context.Context, key string) error
 	Close() error
@@ -36,6 +40,9 @@ type CaptCacheData struct {
 	Data   interface{} `json:"data"`
 	Type   int         `json:"type"`
 	Status int         `json:"status"`
+	// Client is the IP address the captcha was issued to. It is set only
+	// when bind_captcha_to_client_ip is enabled.
+	Client string `json:"client,omitempty"`
 }
 
 // CacheManager ..
