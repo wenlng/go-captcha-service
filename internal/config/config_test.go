@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -14,13 +13,13 @@ func TestLoad(t *testing.T) {
 {
 	"http_port": "8080",
 	"grpc_port": "50051",
-	"redis_addrs": "localhost:6379",
+	"cache_addrs": "localhost:6379",
 	"etcd_addrs": "localhost:2379",
 	"memcache_addrs": "localhost:11211",
 	"cache_type": "redis",
 	"cache_ttl": 60,
 	"cache_cleanup_interval": 10,
-	"service_discovery": "etcd",
+	"service_discovery_type": "etcd",
 	"service_discovery_addrs": "localhost:2379",
 	"rate_limit_qps": 1000,
 	"rate_limit_burst": 1000,
@@ -45,10 +44,10 @@ func TestValidate(t *testing.T) {
 	config := Config{
 		HTTPPort:              "8080",
 		GRPCPort:              "50051",
-		RedisAddrs:            "localhost:6379",
+		CacheAddrs:            "localhost:6379",
 		CacheType:             "redis",
 		CacheTTL:              60,
-		ServiceDiscovery:      "etcd",
+		ServiceDiscoveryType:  "etcd",
 		ServiceDiscoveryAddrs: "localhost:2379",
 		RateLimitQPS:          1000,
 		RateLimitBurst:        1000,
@@ -56,10 +55,11 @@ func TestValidate(t *testing.T) {
 	}
 	assert.NoError(t, Validate(config))
 
-	config.APIKeys = nil
-	assert.Error(t, Validate(config))
-
 	config.APIKeys = []string{""}
+	assert.Error(t, Validate(config))
+	config.APIKeys = []string{"key1"}
+
+	config.CacheType = "unknown"
 	assert.Error(t, Validate(config))
 }
 
@@ -68,13 +68,13 @@ func TestDynamicConfig(t *testing.T) {
 {
 	"http_port": "8080",
 	"grpc_port": "50051",
-	"redis_addrs": "localhost:6379",
+	"cache_addrs": "localhost:6379",
 	"etcd_addrs": "localhost:2379",
 	"memcache_addrs": "localhost:11211",
 	"cache_type": "redis",
 	"cache_ttl": 60,
 	"cache_cleanup_interval": 10,
-	"service_discovery": "etcd",
+	"service_discovery_type": "etcd",
 	"service_discovery_addrs": "localhost:2379",
 	"rate_limit_qps": 1000,
 	"rate_limit_burst": 1000,
@@ -101,13 +101,13 @@ func TestDynamicConfig(t *testing.T) {
 {
 	"http_port": "8080",
 	"grpc_port": "50051",
-	"redis_addrs": "localhost:6379",
+	"cache_addrs": "localhost:6379",
 	"etcd_addrs": "localhost:2379",
 	"memcache_addrs": "localhost:11211",
 	"cache_type": "redis",
 	"cache_ttl": 60,
 	"cache_cleanup_interval": 10,
-	"service_discovery": "etcd",
+	"service_discovery_type": "etcd",
 	"service_discovery_addrs": "localhost:2379",
 	"rate_limit_qps": 2000,
 	"rate_limit_burst": 2000,
@@ -117,8 +117,10 @@ func TestDynamicConfig(t *testing.T) {
 	err = os.WriteFile(configPath, []byte(newContent), 0644)
 	assert.NoError(t, err)
 
-	// Wait for reload
-	time.Sleep(100 * time.Millisecond)
+	// File watching is disabled for this instance, so apply the new file explicitly
+	newCfg, err := Load(configPath)
+	assert.NoError(t, err)
+	assert.NoError(t, dc.HotUpdate(newCfg))
 
 	cfg = dc.Get()
 	assert.Equal(t, []string{"key2", "key3"}, cfg.APIKeys)
