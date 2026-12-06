@@ -19,34 +19,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bwmarrin/snowflake"
 	"github.com/google/uuid"
 	"github.com/wenlng/go-captcha/v2/base/codec"
 )
 
-var idNode, _ = snowflake.NewNode(1)
-
-// GenerateID ..
-func GenerateID() string {
-	return idNode.Generate().String()
-}
-
-// GenerateIDWithNode ..
-func GenerateIDWithNode(node int64) (string, error) {
-	if node <= 0 {
-		node = 1
-	}
-
-	n, err := snowflake.NewNode(node)
-	if err != nil {
-		return "", err
-	}
-	return n.Generate().String(), nil
-}
-
-// GenUniqueId .
-func GenUniqueId() (string, error) {
-	uid, err := uuid.NewUUID()
+// GenerateCaptchaKey returns an unguessable identifier for a captcha entry:
+// a random (version 4) UUID drawn from crypto/rand. Captcha keys act as
+// bearer tokens, so they must not be sequential or time-based.
+func GenerateCaptchaKey() (string, error) {
+	uid, err := uuid.NewRandom()
 	if err != nil {
 		return "", err
 	}

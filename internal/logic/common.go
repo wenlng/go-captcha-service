@@ -39,31 +39,128 @@ func NewCommonLogic(svcCtx *common.SvcContext) *CommonLogic {
 	}
 }
 
-// CheckStatus .
+// isCaptType reports whether a stored captcha entry has one of the given
+// types. CheckData must only evaluate an answer against an entry of its own
+// type: decoding another type's data into the wrong struct yields zero values
+// (X=0, Y=0, Angle=0), which a trivial answer such as "0,0" would match.
+func isCaptType(captData *cache.CaptCacheData, types ...int) bool {
+	for _, t := range types {
+		if captData.Type == t {
+			return true
+		}
+	}
+	return false
+}
+
+// Captcha entry states stored in cache.CaptCacheData.Status.
+const (
+	captStatusPending  = 0
+	captStatusVerified = 1
+)
+
+// takeCaptCacheData atomically removes the captcha entry for key from the cache
+// and returns it. It returns nil when the entry does not exist, has expired, or
+// was already taken by a concurrent caller. Because the read and the delete
+// happen in one step, every captcha entry can be consumed at most once.
+func takeCaptCacheData(ctx context.Context, c cache.Cache, key string) (*cache.CaptCacheData, error) {
+	cacheData, err := c.GetDelCache(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get cache: %v", err)
+	}
+	if cacheData == "" {
+		return nil, nil
+	}
+
+	var captData *cache.CaptCacheData
+	if err = json.Unmarshal([]byte(cacheData), &captData); err != nil {
+		return nil, fmt.Errorf("failed to json unmarshal: %v", err)
+	}
+	return captData, nil
+}
+
+// peekCaptCacheData reads the captcha entry for key without removing it.
+func peekCaptCacheData(ctx context.Context, c cache.Cache, key string) (*cache.CaptCacheData, error) {
+	cacheData, err := c.GetCache(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get cache: %v", err)
+	}
+	if cacheData == "" {
+		return nil, nil
+	}
+	var captData *cache.CaptCacheData
+	if err = json.Unmarshal([]byte(cacheData), &captData); err != nil {
+		return nil, fmt.Errorf("failed to json unmarshal: %v", err)
+	}
+	return captData, nil
+}
+
+// takePendingCaptCacheData atomically takes the entry for key only if it is
+// still waiting for an answer. A verified entry is left in place, so a
+// check-data call on a solved captcha cannot destroy it before the backend
+// redeems it. Returns nil when there is no pending entry.
+func takePendingCaptCacheData(ctx context.Context, c cache.Cache, key string) (*cache.CaptCacheData, error) {
+	peek, err := peekCaptCacheData(ctx, c, key)
+	if err != nil || peek == nil || peek.Status != captStatusPending {
+		return nil, err
+	}
+
+	captData, err := takeCaptCacheData(ctx, c, key)
+	if err != nil || captData == nil {
+		return nil, err
+	}
+	if captData.Status == captStatusVerified {
+		// Solved concurrently between the peek and the take: put it back.
+		if err = markCaptVerified(ctx, c, key, captData); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	return captData, nil
+}
+
+// markCaptVerified stores the entry back with the verified status so that the
+// application backend can confirm it exactly once through CheckStatus.
+func markCaptVerified(ctx context.Context, c cache.Cache, key string, captData *cache.CaptCacheData) error {
+	captData.Status = captStatusVerified
+	cacheDataByte, err := json.Marshal(captData)
+	if err != nil {
+		return fmt.Errorf("failed to json marshal: %v", err)
+	}
+	if err = c.SetCache(ctx, key, string(cacheDataByte)); err != nil {
+		return fmt.Errorf("failed to update cache: %v", err)
+	}
+	return nil
+}
+
+// CheckStatus reports whether the captcha identified by key has been solved.
+// A solved captcha is redeemed (consumed) by this call, so it can be redeemed
+// only once; any later call for the same key returns false. Redemption is
+// first come, first served, so only the application backend should call it.
+// A captcha that is not solved yet is left untouched.
 func (cl *CommonLogic) CheckStatus(ctx context.Context, key string) (ret bool, err error) {
 	if key == "" {
 		return false, fmt.Errorf("invalid key")
 	}
 
-	cacheData, err := cl.cacheMgr.GetCache().GetCache(ctx, key)
-	if err != nil {
-		return false, fmt.Errorf("failed to get cache: %v", err)
+	c := cl.cacheMgr.GetCache()
+
+	// Peek first: only a verified entry is worth redeeming.
+	peek, err := peekCaptCacheData(ctx, c, key)
+	if err != nil || peek == nil || peek.Status != captStatusVerified {
+		return false, err
 	}
 
-	if cacheData == "" {
-		return false, nil
+	// Redeem atomically: of concurrent callers, only one receives the entry.
+	captData, err := takeCaptCacheData(ctx, c, key)
+	if err != nil || captData == nil {
+		return false, err
 	}
 
-	var captData *cache.CaptCacheData
-	err = json.Unmarshal([]byte(cacheData), &captData)
-	if err != nil {
-		return false, fmt.Errorf("failed to json unmarshal: %v", err)
-	}
-
-	return captData.Status == 1, nil
+	return captData.Status == captStatusVerified, nil
 }
 
-// GetStatusInfo .
+// GetStatusInfo returns the type and verification status of a captcha.
+// Data is always empty: the stored answer never leaves the service.
 func (cl *CommonLogic) GetStatusInfo(ctx context.Context, key string) (data *cache.CaptCacheData, err error) {
 	if key == "" {
 		return nil, fmt.Errorf("invalid key")
@@ -86,6 +183,7 @@ func (cl *CommonLogic) GetStatusInfo(ctx context.Context, key string) (data *cac
 		return nil, fmt.Errorf("failed to json unmarshal: %v", err)
 	}
 
+	captData.Data = struct{}{}
 	return captData, nil
 }
 

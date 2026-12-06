@@ -99,6 +99,32 @@ package: build-multi
 test: proto
 	$(GO) test -v ./...
 
+# Integration tests against Redis, etcd and Memcached in containers
+# (docker-compose.test.yml). The containers are removed afterwards.
+# Requires Docker Compose v2.3+ (`docker compose`); override with COMPOSE=...
+COMPOSE?=docker compose
+TEST_COMPOSE_FILE=docker-compose.test.yml
+INTEGRATION_ENV=TEST_REDIS_ADDR=127.0.0.1:16379 \
+	TEST_ETCD_ADDR=127.0.0.1:12379 \
+	TEST_MEMCACHE_ADDR=127.0.0.1:21211
+
+.PHONY: test-integration
+test-integration:
+	$(COMPOSE) -f $(TEST_COMPOSE_FILE) up -d --wait || \
+		{ $(COMPOSE) -f $(TEST_COMPOSE_FILE) down -v; exit 1; }
+	$(INTEGRATION_ENV) $(GO) test -tags integration -count=1 -v ./internal/cache/... ; \
+		status=$$?; \
+		$(COMPOSE) -f $(TEST_COMPOSE_FILE) down -v; \
+		exit $$status
+
+.PHONY: test-integration-up
+test-integration-up:
+	$(COMPOSE) -f $(TEST_COMPOSE_FILE) up -d --wait
+
+.PHONY: test-integration-down
+test-integration-down:
+	$(COMPOSE) -f $(TEST_COMPOSE_FILE) down -v
+
 # Coverage report
 .PHONY: cover
 cover: proto

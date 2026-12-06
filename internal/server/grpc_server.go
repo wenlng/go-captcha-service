@@ -162,13 +162,13 @@ func (s *GrpcServer) CheckStatus(ctx context.Context, req *proto.StatusInfoReque
 		return &proto.StatusInfoResponse{Code: 1, Message: "captchaKey is required"}, nil
 	}
 
-	data, err := s.commonLogic.GetStatusInfo(ctx, req.GetCaptchaKey())
+	ok, err := s.commonLogic.CheckStatus(ctx, req.GetCaptchaKey())
 	if err != nil {
 		s.logger.Warn("[GrpcServer] Failed to check status, err: ", zap.Error(err))
 		return &proto.StatusInfoResponse{Code: 1}, nil
 	}
 
-	if data != nil && data.Status == 1 {
+	if ok {
 		resp.Data = "ok"
 	} else {
 		resp.Data = "failure"
